@@ -1,0 +1,4658 @@
+/*
+ * Arch · Wid V7, signed Walsh polynomial simulator
+ * Browser-native port of widv7.py. No DOM or I/O in this file.
+ *
+ * A mask is a BigInt. Bit 0 is the sign; bits 1..n are physical z signs;
+ * the remaining bits are hidden u signs. Indices and lengths are Numbers.
+ * Keep the factory self-contained so the very same code runs in a local
+ * worker on file://, in a browser console and in the differential tests.
+ */
+function createWidV7(kernelFactory) {
+  "use strict";
+  const makeKernel = kernelFactory ?? (typeof archKernel === "function" ? archKernel : null);
+
+  const bit = j => 1n << BigInt(j);
+  const bitLength = x => x === 0n ? 0 : (x < 0n ? -x : x).toString(2).length;
+  const indexOfBit = b => bitLength(b) - 1;
+  const mod = (x, m) => ((x % m) + m) % m;
+  const compare = (x, y) => x < y ? -1 : x > y ? 1 : 0;
+  const absInt = x => x < 0n ? -x : x;
+
+  function* _bits(mask) {
+    while (mask) {
+      const b = mask & -mask;
+      yield b;
+      mask ^= b;
+    }
+  }
+
+  function bitCount(mask) {
+    let count = 0;
+    for (; mask; mask &= mask - 1n) ++count;
+    return count;
+  }
+
+  function parity(mask) {
+    let p = 0;
+    for (; mask; mask &= mask - 1n) p ^= 1;
+    return p;
+  }
+
+  // Bit 0 is the constant minus sign. The next n bits encode output
+  // signs, z[j] = (-1)^x[j]. Retain every hidden sign above them.
+  function specializeSigns(n, x) {
+    const assignment = (x << 1n) | 1n;
+    const visible = bit(n + 1) - 1n;
+    return m => (m & ~visible) | BigInt(parity(m & assignment));
+  }
+
+  function repr(s) {
+    const quote = s.includes("'") && !s.includes('"') ? '"' : "'";
+    const escaped = s.replace(/['"\\\p{C}\p{Z}]/gu, ch => {
+      if (ch === quote || ch === "\\") return "\\" + ch;
+      if (ch === "\n") return "\\n";
+      if (ch === "\r") return "\\r";
+      if (ch === "\t") return "\\t";
+      if (ch === " " || ch === "'" || ch === '"') return ch;
+      const code = ch.codePointAt(0);
+      const width = code <= 255 ? 2 : code <= 65535 ? 4 : 8;
+      return (width === 2 ? "\\x" : width === 4 ? "\\u" : "\\U") +
+        code.toString(16).padStart(width, "0");
+    });
+    return quote + escaped + quote;
+  }
+
+  class OutputPolynomial {
+    constructor(n, hidden, power, factors) {
+      this.n = n;
+      this.hidden = hidden;
+      this.power = power;
+      for (const factor of factors) {
+        for (const term of factor) Object.freeze(term);
+        Object.freeze(factor);
+      }
+      this.factors = Object.freeze(factors);
+      Object.freeze(this);
+    }
+
+    first16() { return this.factors.slice(0, 16); }
+    basis_amplitudes(k = 16) { return top16_direct(this, k); }
+
+    format_factor(factor) {
+      return "(" + factor.map(([coefficient, mask]) => {
+        const parts = coefficient === "1" ? [] : [coefficient];
+        for (const sign of _bits(mask >> 1n)) {
+          const j = indexOfBit(sign);
+          parts.push(j < this.n ? `z[${j}]` : `u[${j - this.n}]`);
+        }
+        return (mask & 1n ? "-" : "+") + (parts.join("*") || "1");
+      }).join("").replace(/^\++/, "") + ")";
+    }
+
+    *parts(address = null) {
+      const x = address === null ? null : checkedAddress(this.n, address);
+      const specialize = x === null ? null : specializeSigns(this.n, x);
+      let head = `A(${x ?? "z"}) = 2^(-${this.power}/2)`;
+      if (this.hidden) head += ` sum_{u in {-1,+1}^${this.hidden}}`;
+      yield head;
+      for (const factor of this.factors) {
+        yield this.format_factor(specialize ? factor.map(([c, m]) => [c, specialize(m)]) : factor);
+      }
+    }
+
+    toString() { return Array.from(this.parts()).join(" "); }
+  }
+
+  class LayeredRing {
+    constructor(depth, swaps, poly) {
+      this.depth = depth;
+      this.swaps = swaps;
+      this.poly = poly;
+      Object.freeze(this);
+    }
+
+    read() { return this.poly; }
+    first16() { return this.poly.first16(); }
+    basis_amplitudes(k = 16) { return this.poly.basis_amplitudes(k); }
+  }
+
+  const _SINGLE = new Set("id h x y z s sdg t tdg sx sxdg rx ry rz p u1".split(" "));
+  const _PAIR = new Set("cx cy cz swap cp cu1 crz rzz".split(" "));
+  const _TRIPLE = new Set(["ccx", "ccz", "cswap"]);
+  const _GATES = new Set([..._SINGLE, ..._PAIR, ..._TRIPLE]);
+  const _ANGLES = new Set("rx ry rz p u1 cp cu1 crz rzz".split(" "));
+  const _PHASES = {s: "pi/2", sdg: "-pi/2", t: "pi/4", tdg: "-pi/4"};
+  const adjoint = {s: "sdg", sdg: "s", t: "tdg", tdg: "t", sx: "sxdg", sxdg: "sx"};
+
+  function inverseAngle(angle) {
+    return angle.startsWith("-") ? angle.slice(1) : "-" + angle.replace(/^\+/, "");
+  }
+
+  // Python accepts Unicode decimal digits in register declarations and angles.
+  function decimalDigits(s) {
+    return s.replace(/\p{Nd}/gu, ch => {
+      const cp = ch.codePointAt(0);
+      if (cp < 128) return ch;
+      let base = cp;
+      while (/\p{Nd}/u.test(String.fromCodePoint(base - 1))) --base;
+      return String((cp - base) % 10);
+    });
+  }
+
+  function _parse(source) {
+    source = source.replace(/^\uFEFF+/, "").replace(/\/\/[^\n]*|\/\*.*?\*\//gs, " ").trim();
+    if (!source.endsWith(";")) throw new Error("Expected a final semicolon");
+    const quantum = new Map(), classical = new Map(), gates = [];
+    let n = 0, measured = false;
+
+    function resolve(arg, registers) {
+      const match = /^([\p{L}\p{N}_]+)(?:\s*\[\s*(\p{Nd}+)\s*\])?$/u.exec(arg.trim());
+      if (!match || !registers.has(match[1])) throw new Error(`Unknown operand ${repr(arg)}`);
+      const reg = registers.get(match[1]);
+      if (match[2] === undefined) return reg;
+      const index = Number(decimalDigits(match[2]));
+      if (index >= reg.length) throw new Error(`Index out of bounds in ${repr(arg)}`);
+      return {offset: reg.offset + index, length: 1};
+    }
+
+    for (const raw of source.split(";")) {
+      const line = raw.trim();
+      if (!line || /^(?:OPENQASM\s+[23](?:\.0)?|include\s+"(?:qelib1|stdgates)\.inc")$/.test(line)) continue;
+      const decl2 = /^([qc]reg)\s+([\p{L}\p{N}_]+)\s*\[\s*(\p{Nd}+)\s*\]$/u.exec(line);
+      const decl3 = /^(qubit|bit)\s*(?:\[\s*(\p{Nd}+)\s*\])?\s+([\p{L}\p{N}_]+)$/u.exec(line);
+      if (decl2 || decl3) {
+        const [, kind, name, width] = decl2 || [line, decl3[1], decl3[3], decl3[2]];
+        const size = Number(decimalDigits(width || "1"));
+        if (!size || quantum.has(name) || classical.has(name)) {
+          throw new Error(`Invalid declaration ${repr(line)}`);
+        }
+        if (kind === "qreg" || kind === "qubit") {
+          quantum.set(name, {offset: n, length: size});
+          n += size;
+        } else {
+          classical.set(name, {offset: 0, length: size});
+        }
+        continue;
+      }
+      if (/^barrier(?![\p{L}\p{N}_])/u.test(line)) {
+        if (line.slice(7).trim()) {
+          for (const arg of line.slice(7).split(",")) resolve(arg, quantum);
+        }
+        gates.push(["barrier", [], null]);
+        continue;
+      }
+      const readout = /^measure\s+(.+?)\s*->\s*(.+)$/s.exec(line);
+      const assignment = /^(?:(.+?)\s*=\s*)?measure\s+(.+)$/s.exec(line);
+      if (readout || assignment) {
+        const [src, dst] = readout ? readout.slice(1) : [assignment[2], assignment[1]];
+        const wires = resolve(src, quantum);
+        if (dst && wires.length !== resolve(dst, classical).length) {
+          throw new Error("Measurement size mismatch");
+        }
+        measured = true;
+        continue;
+      }
+      if (measured) throw new Error("Only terminal measurements are supported");
+      const gate = /^([\p{L}\p{N}_]+)\s*(?:\((.*)\))?\s+(.+)$/su.exec(line);
+      if (!gate || !_GATES.has(gate[1].toLowerCase())) {
+        throw new Error(`Unsupported instruction ${repr(line)}`);
+      }
+      const name = gate[1].toLowerCase(), args = gate[3];
+      let angle = gate[2] ?? null;
+      if ((angle !== null) !== _ANGLES.has(name)) {
+        throw new Error(`Missing or unexpected angle for ${name}`);
+      }
+      if (angle !== null) {
+        angle = angle.trim().replaceAll("π", "pi");
+        if (!/^[+-]?(?:(?:\p{Nd}+(?:\.\p{Nd}*)?|\.\p{Nd}+)(?:[eE][+-]?\p{Nd}+)?|(?:\p{Nd}+(?:\.\p{Nd}+)?\s*\*\s*)?pi(?:\s*\/\s*0*[1-9]\p{Nd}*)?)$/u.test(angle)) {
+          throw new Error(`Use radians or a multiple of pi, got ${repr(angle)}`);
+        }
+      }
+      const regs = args.split(",").map(arg => resolve(arg, quantum));
+      const arity = _TRIPLE.has(name) ? 3 : _PAIR.has(name) ? 2 : 1;
+      const count = regs.reduce((best, r) => Math.max(best, r.length), 0);
+      if (regs.length !== arity || regs.some(r => r.length !== 1 && r.length !== count)) {
+        throw new Error(`Incompatible operands in ${repr(line)}`);
+      }
+      for (let i = 0; i < count; ++i) {
+        const wires = regs.map(r => r.offset + (r.length === 1 ? 0 : i));
+        if (new Set(wires).size !== arity) throw new Error(`Repeated wire in ${repr(line)}`);
+        gates.push([name, wires, angle]);
+      }
+    }
+    if (!n) throw new Error("Expected at least one qubit");
+    return [n, gates];
+  }
+
+  // A pair may commute past unrelated wires, including other elements
+  // of a register broadcast. Every operand must see the same predecessor.
+  // Match angle literals before rounding or decomposing any gate.
+  function cancelInverses(n, gates) {
+    const stacks = Array.from({length: n}, () => []);
+    const removed = new Set();
+    const symmetric = new Set(["cz", "ccz", "swap", "rzz", "cp", "cu1"]);
+    for (const [i, [op, wires, angle]] of gates.entries()) {
+      if (op === "barrier" || op === "id") continue;
+      const j = stacks[wires[0]].at(-1);
+      if (j !== undefined && gates[j][0] === (adjoint[op] ?? op) &&
+          wires.every((q, k) => stacks[q].at(-1) === j && (symmetric.has(op) || gates[j][1][k] === q)) &&
+          (angle === null || inverseAngle(angle.replace(/\s/g, "")) ===
+            gates[j][2].replace(/\s/g, "").replace(/^\+/, ""))) {
+        for (const q of wires) stacks[q].pop();
+        removed.add(j);
+        removed.add(i);
+      } else {
+        for (const q of wires) stacks[q].push(i);
+      }
+    }
+    return removed.size ? gates.filter((_, i) => !removed.has(i)) : gates;
+  }
+
+  function* _decompose(gates) {
+    for (const [name, wires, angle] of gates) {
+      if (!_TRIPLE.has(name)) {
+        yield [name, wires, angle];
+        continue;
+      }
+      const [a, b, c] = wires;
+      if (name === "cswap") yield ["cx", [c, b], null];
+      if (name !== "ccz") yield ["h", [c], null];
+      for (const [op, sites] of [
+        ["cx", [b, c]], ["tdg", [c]], ["cx", [a, c]], ["t", [c]],
+        ["cx", [b, c]], ["tdg", [c]], ["cx", [a, c]], ["t", [b]],
+        ["t", [c]], ["cx", [a, b]], ["t", [a]], ["tdg", [b]],
+        ["cx", [a, b]],
+      ]) yield [op, sites, null];
+      if (name !== "ccz") yield ["h", [c], null];
+      if (name === "cswap") yield ["cx", [c, b], null];
+    }
+  }
+
+  // A matching per clock tick. Odd rings need a third matching for
+  // the closing edge. On a two-site ring there is just one edge.
+  function edgeSlot(n, a, b) {
+    if (Math.abs(a - b) === 1) return Math.min(a, b) % 2;
+    return n % 2 ? 2 : 1;
+  }
+
+  // Wid V7 restores the placement after each operation. Its layer order
+  // determines the numbering of hidden signs in the archived reader.
+  // For that order alone, keep the clock but omit the round-trip swaps
+  // and record each operation on its logical wires.
+  function _layers(n, gates, {logicalOnly = false, annotate = false} = {}) {
+    const ready = Array(n).fill(0);
+    const period = 2 + n % 2;
+    const schedule = [];
+    let swaps = 0;
+    const depth = () => ready.reduce((best, x) => Math.max(x, best), 0);
+
+    function place(name, sites, angle = null, logical = null) {
+      let layer = ready[sites[0]];
+      if (sites.length === 2) {
+        const [a, b] = sites;
+        layer = Math.max(ready[a], ready[b]);
+        layer += mod(edgeSlot(n, a, b) - layer, period);
+      }
+      for (const q of sites) ready[q] = layer + 1;
+      if (logicalOnly && !logical) return;
+      const gate = [layer, name, logicalOnly ? logical : sites, angle];
+      if (annotate) gate.push(logical);
+      schedule.push(gate);
+    }
+
+    for (const [name, sites, angle] of _decompose(gates)) {
+      if (name === "barrier") {
+        ready.fill(depth());
+      } else if (sites.length === 1) {
+        place(name, sites, angle, sites);
+      } else {
+        let [a, b] = sites;
+        const distance = mod(b - a, n);
+        const step = distance <= n - distance ? 1 : -1;
+        const trip = [];
+        while (mod(a + step, n) !== b) {
+          const edge = [a, mod(a + step, n)];
+          trip.push(edge);
+          place("swap", edge);
+          a = edge[1];
+        }
+        place(name, [a, b], angle, sites);
+        for (let j = trip.length - 1; j >= 0; --j) place("swap", trip[j]);
+        swaps += 2 * trip.length;
+      }
+    }
+    schedule.sort((a, b) => a[0] - b[0]);
+    return [depth(), swaps, schedule];
+  }
+
+  // Route all ready pairs together. The fifth field is the logical
+  // operand list, or null for an inserted swap. A source SWAP is a real
+  // operation on two logical wires and never changes this placement.
+  function routeRing(n, gates, maxDepth, maxSwaps) {
+    const period = 2 + n % 2;
+    const at = Array.from({length: n}, (_, i) => i), site = at.slice();
+    const priority = Array(n).fill(Infinity), schedule = [];
+    let depth = 0, swaps = 0;
+
+    function exchange(a, b) {
+      schedule.push([depth, "swap", [a, b], null, null]);
+      const x = at[a], y = at[b];
+      site[x] = b; site[y] = a;
+      at[a] = y; at[b] = x;
+      ++swaps;
+    }
+
+    // Choose signed distances home with zero total displacement. Each
+    // exchange of inverted destinations reduces the sum of squares.
+    // With no inversion, the distances are nondecreasing around the
+    // ring, hence identical and all zero.
+    function restore() {
+      const travel = at.map((q, i) => mod(q - i, n));
+      const laps = travel.reduce((a, b) => a + b, 0) / n;
+      if (!laps) return true;
+      const order = Array.from(travel.keys()).sort((a, b) => travel[b] - travel[a]);
+      for (let i = 0; i < laps; ++i) travel[order[i]] -= n;
+      while (travel.some(d => d !== 0)) {
+        if (depth >= maxDepth || swaps >= maxSwaps) return false;
+        const slot = depth % period;
+        for (let a = slot === 2 ? n - 1 : slot; a < n; a += 2) {
+          const b = (a + 1) % n;
+          if (edgeSlot(n, a, b) !== slot || travel[a] <= travel[b] + 1) continue;
+          exchange(a, b);
+          const d = travel[a];
+          travel[a] = travel[b] + 1;
+          travel[b] = d - 1;
+        }
+        ++depth;
+      }
+      return swaps <= maxSwaps;
+    }
+
+    const block = [];
+    function flush() {
+      if (!block.length) return true;
+      // Reverse queues let each wire expose its next operation in O(1).
+      const queues = new Map(), ready = new Set();
+      function consider(i) {
+        if (i !== undefined && block[i][1].every(q => queues.get(q).at(-1) === i)) ready.add(i);
+      }
+      for (let i = block.length - 1; i >= 0; --i) {
+        for (const q of block[i][1]) {
+          if (!queues.has(q)) queues.set(q, []);
+          queues.get(q).push(i);
+        }
+      }
+      for (const queue of queues.values()) consider(queue.at(-1));
+      while (ready.size) {
+        if (depth >= maxDepth || swaps > maxSwaps) return false;
+        const slot = depth % period, moves = [], done = [];
+        for (const i of ready) {
+          const [name, qs, angle] = block[i];
+          const a = site[qs[0]], b = site[qs[1]];
+          const distance = qs.length === 2 ? mod(b - a, n) : 0;
+          if (distance <= 1 || distance === n - 1) {
+            // Hold adjacent operands together until their matching.
+            for (const q of qs) priority[q] = -1;
+            if (qs.length === 1 || edgeSlot(n, a, b) === slot) {
+              schedule.push([depth, name, qs.map(q => site[q]), angle, qs]);
+              done.push(i);
+            }
+          } else {
+            const step = distance * 2 <= n ? 1 : -1;
+            const x = mod(a + step, n), y = mod(b - step, n);
+            priority[qs[0]] = priority[qs[1]] = i;
+            if (edgeSlot(n, a, x) === slot) moves.push([a, x]);
+            if (edgeSlot(n, b, y) === slot) moves.push([b, y]);
+          }
+        }
+        // Earlier ready gates win contested edges. Each edge belongs
+        // to one matching, so both ends may request the same exchange.
+        const winners = moves.filter(([a, b]) => priority[at[a]] < priority[at[b]]);
+        for (const [a, b] of winners) exchange(a, b);
+        for (const i of ready) for (const q of block[i][1]) priority[q] = Infinity;
+        for (const i of done) {
+          ready.delete(i);
+          for (const q of block[i][1]) {
+            const queue = queues.get(q);
+            queue.pop();
+            consider(queue.at(-1));
+          }
+        }
+        ++depth;
+      }
+      block.length = 0;
+      return restore();
+    }
+
+    for (const gate of _decompose(gates)) {
+      if (gate[0] !== "barrier") block.push(gate);
+      else if (!flush()) return null;
+    }
+    return flush() ? [depth, swaps, schedule] : null;
+  }
+
+  function _polynomial(n, gates, start) {
+    const wires = Array.from({length: n}, (_, q) => (start >> BigInt(q)) & 1n);
+    let paths = 0, power = 0;
+    const factors = [];
+
+    function phase(mask, angle) {
+      const e = `exp(i*(${angle}))`;
+      factors.push([[`(1+${e})`, 0n], [`(1-${e})`, mask]]);
+      power += 2;
+    }
+
+    function rz(mask, angle) {
+      factors.push([[`cos((${angle})/2)`, 0n], [`i*sin((${angle})/2)`, mask ^ 1n]]);
+    }
+
+    function cz(a, b) {
+      // (-1)^(x*y) = (1 + Sx + Sy - Sx*Sy)/2.
+      if (a < 2n || b < 2n) {
+        if (a && b) factors.push([["1", a === 1n ? b : a]]);
+      } else {
+        factors.push([["1", 0n], ["1", a], ["1", b], ["1", a ^ b ^ 1n]]);
+        power += 2;
+      }
+    }
+
+    for (const [, name, sites, angle] of gates) {
+      const q = sites[0], a = wires[q];
+      if (name === "id") continue;
+      if (name === "x" || name === "y" || name === "z") {
+        if (name !== "x") factors.push([[name === "y" ? "i" : "1", a]]);
+        if (name !== "z") wires[q] ^= 1n;
+      } else if (Object.hasOwn(_PHASES, name) || name === "p" || name === "u1") {
+        phase(a, _PHASES[name] ?? angle);
+      } else if (name === "rz") {
+        rz(a, angle);
+      } else if (["h", "sx", "sxdg", "rx", "ry"].includes(name)) {
+        const t = wires[q] = bit(n + ++paths);
+        if (name === "h") {
+          cz(a, t);
+          power += 1;
+        } else {
+          power += 2;
+          if (name === "sx" || name === "sxdg") {
+            factors.push([["1", 0n], ["i", a ^ t ^ BigInt(name === "sxdg")]]);
+          } else if (name === "rx") {
+            factors.push([[`exp(-i*(${angle})/2)`, 0n], [`exp(i*(${angle})/2)`, a ^ t]]);
+          } else {
+            const c = `cos((${angle})/2)`, s = `sin((${angle})/2)`;
+            factors.push([[c, 0n], [c, a ^ t], [s, a], [s, t ^ 1n]]);
+          }
+        }
+      } else {
+        const r = sites[1], b = wires[r];
+        if (name === "swap") {
+          wires[q] = b;
+          wires[r] = a;
+        } else if (name === "cz") {
+          cz(a, b);
+        } else if (name === "cx" || name === "cy") {
+          if (name === "cy") {
+            factors.push([["1", 0n], ["1", a], ["i", b], ["i", a ^ b ^ 1n]]);
+            power += 2;
+          }
+          wires[r] ^= a;
+        } else if (name === "rzz") {
+          rz(a ^ b, angle);
+        } else if (name === "crz") {
+          rz(b, `(${angle})/2`);
+          rz(a ^ b, `-(${angle})/2`);
+        } else if (name === "cp" || name === "cu1") {
+          phase(a, `(${angle})/2`);
+          phase(b, `(${angle})/2`);
+          phase(a ^ b, `-(${angle})/2`);
+        } else {
+          throw new Error(`Unsupported gate ${repr(name)}`);
+        }
+      }
+    }
+    return _align(n, wires, paths, power, factors);
+  }
+
+  function _align(n, wires, paths, power, factors) {
+    // Solve z[q] = wire[q]. Each dependent row adds its signed indicator.
+    const pivots = new Map();
+    for (let q = 0; q < n; ++q) {
+      let row = wires[q] ^ bit(q + 1);
+      while (bitLength(row) > n + 1) {
+        const pivot = bitLength(row) - 1;
+        if (!pivots.has(pivot)) {
+          pivots.set(pivot, row);
+          break;
+        }
+        row ^= pivots.get(pivot);
+      }
+      if (bitLength(row) <= n + 1) {
+        factors.push([["1", 0n], ["1", row]]);
+        power += 2;
+      }
+    }
+
+    const images = [], visible = bit(n + 1) - 1n;
+    function substitute(mask) {
+      let result = mask & visible;
+      for (const b of _bits(mask >> BigInt(n + 1))) result ^= images[indexOfBit(b)];
+      return result;
+    }
+
+    let hidden = 0;
+    for (let j = n + 1; j <= n + paths; ++j) {
+      images.push(pivots.has(j) ? substitute(pivots.get(j) ^ bit(j)) : bit(n + ++hidden));
+    }
+    const aligned = factors.map(factor => factor.map(([coeff, mask]) => [coeff, substitute(mask)]));
+    return new OutputPolynomial(n, hidden, power, aligned);
+  }
+
+  // An identity proved from the gates belongs to this immutable polynomial.
+  const shortcuts = new WeakMap();
+  const reductions = new WeakMap();
+
+  // The browser requests an optimized, annotated physical schedule.
+  // The default library call retains Wid V7's desktop schedule format.
+  function compile_qasm(source, start = 0n, onSchedule = null, {optimizeRouting = false} = {}) {
+    const [n, gates] = _parse(source);
+    if (Number.isSafeInteger(start)) start = BigInt(start);
+    if (typeof start !== "bigint" || start < 0n || bitLength(start) > n) {
+      throw new Error(`Expected an unsigned ${n}-bit input`);
+    }
+    return compileGates(n, gates, start, onSchedule, optimizeRouting);
+  }
+
+  function compileGates(n, gates, start, onSchedule, optimizeRouting = false) {
+    const reference = _layers(n, gates, {logicalOnly: optimizeRouting, annotate: optimizeRouting});
+    let routed = reference;
+    if (optimizeRouting && reference[1]) {
+      routed = routeRing(n, gates, reference[0], reference[1]) ?? _layers(n, gates, {annotate: true});
+    }
+    const [depth, swaps, schedule] = routed;
+    const ring = new LayeredRing(depth, swaps, _polynomial(n, reference[2], start));
+    const amplification = !start && matchAmplification(n, gates);
+    if (amplification) {
+      shortcuts.set(ring.poly, options => amplificationReader(ring.poly, amplification, options));
+    } else {
+      const grover = groverReader(ring.poly, gates, start);
+      if (grover) shortcuts.set(ring.poly, () => grover);
+      else {
+        // Preserve the original factors, sign numbering and routing for the
+        // inspector. Both candidate selection and scoring use the same reduction.
+        const reduced = cancelInverses(n, gates);
+        if (reduced !== gates) {
+          const logical = _layers(n, reduced, {logicalOnly: true})[2];
+          reductions.set(ring.poly, {
+            poly: _polynomial(n, logical, start),
+            stats: {hidden: ring.poly.hidden, cancelledPairs: (gates.length - reduced.length) / 2},
+          });
+        }
+      }
+    }
+    if (onSchedule) onSchedule(schedule, gates);
+    return ring;
+  }
+
+  // Binary64 helpers ------------------------------------------------------
+  // Keep the same scales as int / int, float.as_integer_ratio and ldexp
+  // even when the numerator and denominator alone exceed Number.MAX_VALUE.
+  const scratch = new DataView(new ArrayBuffer(8));
+  const MANTISSA = (1n << 52n) - 1n;
+
+  function integerRatio(x) {
+    if (!Number.isFinite(x)) throw new RangeError("math domain error");
+    if (!x) return [0n, 1n];
+    scratch.setFloat64(0, Math.abs(x));
+    const bits = scratch.getBigUint64(0);
+    const e = Number(bits >> 52n);
+    let p = (bits & MANTISSA) | (e ? 1n << 52n : 0n);
+    let shift = (e || 1) - 1075;
+    if (shift < 0) {
+      const removed = Math.min(-shift, indexOfBit(p & -p));
+      p >>= BigInt(removed);
+      shift += removed;
+    }
+    if (x < 0) p = -p;
+    return shift >= 0 ? [p << BigInt(shift), 1n] : [p, bit(-shift)];
+  }
+
+  // Positive integers, round to nearest with ties to even.
+  function roundRatio(n, d) {
+    const q = n / d, twice = (n % d) << 1n;
+    return q + BigInt(twice > d || (twice === d && (q & 1n) !== 0n));
+  }
+
+  function ratio(n, d) {
+    if (d === 0n) throw new RangeError("division by zero");
+    if (d < 0n) return -ratio(n, -d);
+    if (n < 0n) return -ratio(-n, d);
+    if (n <= 9007199254740992n && d <= 9007199254740992n) return Number(n) / Number(d);
+    if (!n) return 0;
+    let exponent = bitLength(n) - bitLength(d);
+    if (exponent >= 0 ? n < d << BigInt(exponent) : n << BigInt(-exponent) < d) --exponent;
+    const unit = Math.max(-1074, exponent - 52);
+    const mant = unit > 0 ? roundRatio(n, d << BigInt(unit)) : roundRatio(n << BigInt(-unit), d);
+    return Number(mant) * 2 ** unit;
+  }
+
+  function ldexp(x, shift) {
+    if (!x || !Number.isFinite(x)) return x;
+    if (shift >= -1022 && shift <= 1023) {
+      const result = x * 2 ** shift;
+      if (!Number.isFinite(result)) throw new RangeError("math range error");
+      return result;
+    }
+    if (shift < -2100) return x < 0 ? -0 : 0;
+    if (shift > 2100) throw new RangeError("math range error");
+    const [n, d] = integerRatio(x);
+    const result = shift < 0 ? ratio(n, d << BigInt(-shift)) : ratio(n << BigInt(shift), d);
+    if (!Number.isFinite(result)) throw new RangeError("math range error");
+    return result;
+  }
+
+  // JS engines may round Math.sin/cos differently. Each binary64 bit goes
+  // into an integer coefficient, so round once after a high-precision
+  // reduction by pi/2 and evaluation of the same cosine and sine.
+  const ARG_BITS = 1280n, TRIG_BITS = 192n, TRIG_UNIT = 1n << TRIG_BITS;
+  let halfPi = null;
+  function atanInverse(q) {
+    let term = (1n << ARG_BITS) / q, acc = 0n;
+    for (let k = 1n; term; k += 2n) {
+      acc += term / k;
+      term /= -q * q;
+    }
+    return acc;
+  }
+
+  function sincos(x) {
+    if (Math.abs(x) < 2 ** -28) return [1, x];
+    if (halfPi === null) halfPi = 8n * atanInverse(5n) - 2n * atanInverse(239n);
+    const [num, den] = integerRatio(Math.abs(x));
+    const fixed = (num << ARG_BITS) / den;
+    const quadrant = (fixed + (halfPi >> 1n)) / halfPi;
+    const r = (fixed - quadrant * halfPi) >> (ARG_BITS - TRIG_BITS);
+    const rr = -(r * r >> TRIG_BITS);
+    let c = TRIG_UNIT, s = r, ct = c, st = s;
+    for (let j = 2n; ct || st; j += 2n) {
+      ct = ct * rr / (TRIG_UNIT * j * (j - 1n));
+      st = st * rr / (TRIG_UNIT * j * (j + 1n));
+      c += ct;
+      s += st;
+    }
+    const a = ratio(c, TRIG_UNIT), b = ratio(s, TRIG_UNIT);
+    const [cosine, sine] = [[a, b], [-b, a], [-a, -b], [b, -a]][Number(quadrant & 3n)];
+    return [cosine, x < 0 ? -sine : sine];
+  }
+
+  class _Z {
+    // a + b sqrt(2) + i(c + d sqrt(2)). Each factor's scale is external.
+    constructor(a = 0n, b = 0n, c = 0n, d = 0n) {
+      this.a = a;
+      this.b = b;
+      this.c = c;
+      this.d = d;
+    }
+
+    nonzero() { return Boolean(this.a || this.b || this.c || this.d); }
+    equals(o) { return this.a === o.a && this.b === o.b && this.c === o.c && this.d === o.d; }
+    neg() { return new _Z(-this.a, -this.b, -this.c, -this.d); }
+    add(o) { return new _Z(this.a + o.a, this.b + o.b, this.c + o.c, this.d + o.d); }
+    sub(o) { return this.add(o.neg()); }
+
+    mul(other) {
+      const {a, b, c, d} = this;
+      if (typeof other === "bigint") return new _Z(a * other, b * other, c * other, d * other);
+      const {a: e, b: f, c: g, d: h} = other;
+      return new _Z(a*e + 2n*b*f - c*g - 2n*d*h, a*f + b*e - c*h - d*g,
+                    a*g + 2n*b*h + c*e + 2n*d*f, a*h + b*g + c*f + d*e);
+    }
+  }
+  const _ZERO = new _Z(), _ONE = new _Z(1n), _I = new _Z(0n, 0n, 1n);
+
+  function _rotation(angle, info) {
+    let divisor = 2;
+    const half = /^(-?)\((.+)\)\/2$/s.exec(angle);
+    if (half) {
+      divisor = half[1] ? -4 : 4;
+      angle = half[2];
+    }
+    angle = decimalDigits(angle);
+    let theta;
+    if (angle.includes("pi")) {
+      const [prefix, suffix] = angle.replace(/\s/g, "").split("pi");
+      let multiple = prefix.replace(/\*+$/, "");
+      if (["", "+", "-"].includes(multiple)) multiple += "1";
+      const digits = (multiple.split(".")[1] || "").length;
+      const num = BigInt(multiple.replace(".", ""));
+      const den = BigInt(divisor) * 10n ** BigInt(digits) * BigInt(suffix.slice(1) || 1);
+      if ((8n * num) % den === 0n) {
+        const turns = (8n * num) / den;
+        if (info) info.turns = Number(turns & 15n);
+        const tangent = new _Z(-1n, 1n);
+        let [p, q] = [[_ONE, _ZERO], [_ONE, tangent], [_ONE, _ONE],
+                      [tangent, _ONE]][Number(turns & 3n)];
+        for (let j = 0; j < Number((turns >> 2n) & 3n); ++j) [p, q] = [q.neg(), p];
+        return [p, q];
+      }
+      theta = ratio(mod(num, 2n * absInt(den)), den) * Math.PI;
+    } else {
+      theta = Number(angle) / divisor;
+    }
+    const [cosine, sine] = sincos(theta);
+    const [p, r] = integerRatio(cosine), [q, s] = integerRatio(sine);
+    const common = r > s ? r : s;
+    return [new _Z(p * (common / r)), new _Z(q * (common / s))];
+  }
+
+  function _coefficients(factor, info) {
+    const first = factor[0][0];
+    if (first === "1" || first === "i") {
+      return [factor.map(([c]) => c === "1" ? _ONE : _I), _ONE];
+    }
+    let p, q;
+    for (const [prefix, suffix] of [["(1+exp(i*(", ")))"], ["exp(-i*(", ")/2)"], ["cos((", ")/2)"]]) {
+      if (first.startsWith(prefix) && first.endsWith(suffix)) {
+        [p, q] = _rotation(first.slice(prefix.length, -suffix.length), info);
+        break;
+      }
+    }
+    if (!p) throw new Error(`Unrecognized coefficient ${repr(first)}`);
+    const norm = p.mul(p).add(q.mul(q)), iq = _I.mul(q);
+    if (first.startsWith("(1+")) {
+      const phase = p.add(iq).mul(p.add(iq));
+      return [[norm.add(phase), norm.sub(phase)], norm.mul(norm)];
+    }
+    if (first.startsWith("exp")) return [[p.sub(iq), p.add(iq)], norm];
+    if (factor.length === 4) return [[p, p, q, q], norm];
+    return [[p, iq], norm];
+  }
+
+  function _multiply_scales(values) {
+    while (values.length > 1) {
+      const next = [];
+      for (let i = 0; i < values.length; i += 2) {
+        next.push(i + 1 < values.length ? values[i].mul(values[i + 1]) : values[i]);
+      }
+      values = next;
+    }
+    return values[0] || _ONE;
+  }
+
+  function _scaled(a, b) {
+    const shift = Math.max(bitLength(a), bitLength(b)), base = bit(shift);
+    if (a * b < 0n) {
+      const diff = a * a - 2n * b * b, k = bitLength(diff);
+      return [ratio(diff, bit(k)) / (ratio(a, base) - ratio(b, base) * Math.SQRT2), k - shift];
+    }
+    return [ratio(a, base) + ratio(b, base) * Math.SQRT2, shift];
+  }
+
+  // The source switches to Decimal for tiny components so p = r² + i²
+  // can still be ordered and printed. Mirror its 28-digit, half-even
+  // context with a signed integer coefficient and an unbounded exponent.
+  const pow10 = e => 10n ** BigInt(e);
+  const digits = n => absInt(n).toString().length;
+  class Decimal {
+    constructor(c = 0n, e = 0) { this.c = c; this.e = e; }
+
+    static fromText(text) {
+      const [mantissa, exponent = "0"] = text.split(/[eE]/);
+      const [whole, fraction = ""] = mantissa.split(".");
+      return new Decimal(BigInt(whole + fraction), Number(exponent) - fraction.length);
+    }
+
+    static fromFloat(x) {
+      if (x instanceof Decimal) return x;
+      const [p, q] = integerRatio(x), shift = indexOfBit(q);
+      return new Decimal(p * 5n ** BigInt(shift), -shift);
+    }
+
+    static power2(e) {
+      return (e >= 0 ? new Decimal(bit(e)) : new Decimal(5n ** BigInt(-e), e)).round();
+    }
+
+    round(precision = 28) {
+      const excess = digits(this.c) - precision;
+      if (excess <= 0) return this;
+      let n = roundRatio(absInt(this.c), pow10(excess)), exp = this.e + excess;
+      if (digits(n) > precision) { n /= 10n; ++exp; }
+      return new Decimal(this.c < 0n ? -n : n, exp);
+    }
+
+    mul(o) { return new Decimal(this.c * o.c, this.e + o.e).round(); }
+
+    add(o) {
+      const exp = Math.min(this.e, o.e);
+      return new Decimal(this.c * pow10(this.e - exp) + o.c * pow10(o.e - exp), exp).round();
+    }
+
+    div(o) {
+      const a = absInt(this.c), b = absInt(o.c);
+      if (!a) return new Decimal(0n, this.e - o.e);
+      let scale = 27 + digits(b) - digits(a);
+      if (scale >= 0 ? a * pow10(scale) < b * pow10(27) : a < b * pow10(27 - scale)) ++scale;
+      const n = a * pow10(Math.max(scale, 0)), d = b * pow10(Math.max(-scale, 0));
+      let c = roundRatio(n, d);
+      if (n % d === 0n) {
+        while (scale > 0 && c % 10n === 0n) { c /= 10n; --scale; }
+      }
+      if ((this.c < 0n) !== (o.c < 0n)) c = -c;
+      return new Decimal(c, this.e - o.e - scale).round();
+    }
+
+    valueOf() { return Number(`${this.c}e${this.e}`); }
+    toString() { return formatNumber(this, 28); }
+  }
+
+  function compareProb(a, b) {
+    if (typeof a === "number" && typeof b === "number") return compare(a, b);
+    a = Decimal.fromFloat(a);
+    b = Decimal.fromFloat(b);
+    if (!a.c || !b.c) return compare(a.c, b.c);
+    const size = (digits(a.c) + a.e) - (digits(b.c) + b.e);
+    if (size) return size;
+    const exp = Math.min(a.e, b.e);
+    return compare(a.c * pow10(a.e - exp), b.c * pow10(b.e - exp));
+  }
+
+  // Worker results arrive as decimal strings. Converting to Number first
+  // would lose significant digits and turn very small probabilities into zero.
+  function compareProbabilityText(a, b) {
+    return compareProb(Decimal.fromText(a), Decimal.fromText(b));
+  }
+
+  // Python g-format for the desktop view (10 digits) and TSV (17 digits).
+  function formatNumber(value, precision, forceSign = false) {
+    const decimal = value instanceof Decimal;
+    const sign = (decimal ? value.c < 0n : value < 0 || Object.is(value, -0))
+      ? "-" : forceSign ? "+" : "";
+    if (!decimal && !Number.isFinite(value)) return sign + (Number.isNaN(value) ? "nan" : "inf");
+    const rounded = Decimal.fromFloat(value).round(precision);
+    let s = absInt(rounded.c).toString();
+    const exponent = rounded.e + s.length - 1;
+    if (!decimal) s = s.replace(/0+$/, "") || "0";
+    if (decimal ? rounded.e > 0 || exponent < -6 : exponent >= precision || exponent < -4) {
+      const exp = String(Math.abs(exponent)).padStart(decimal ? 1 : 2, "0");
+      return sign + s[0] + (s.length > 1 ? "." + s.slice(1) : "") +
+        "e" + (exponent < 0 ? "-" : "+") + exp;
+    }
+    if (exponent < 0) return sign + "0." + "0".repeat(-1 - exponent) + s;
+    if (exponent >= s.length - 1) return sign + s.padEnd(exponent + 1, "0");
+    return sign + s.slice(0, exponent + 1) + "." + s.slice(exponent + 1);
+  }
+
+  const complex = (real, imag) => ({real, imag});
+  const czero = complex(0, 0), cone = complex(1, 0);
+  const cneg = z => complex(-z.real, -z.imag);
+  const cadd = (u, v) => complex(u.real + v.real, u.imag + v.imag);
+  const csub = (u, v) => complex(u.real - v.real, u.imag - v.imag);
+  const cmul = (u, v) => complex(u.real*v.real - u.imag*v.imag, u.real*v.imag + u.imag*v.real);
+  const ceq = (u, v) => u.real === v.real && u.imag === v.imag;
+  const normSq = z => z.real * z.real + z.imag * z.imag;
+  function probability(z) {
+    if (z.score !== undefined) return z.score;
+    if (z.real instanceof Decimal) return z.real.mul(z.real).add(z.imag.mul(z.imag));
+    return normSq(z);
+  }
+
+  function _put(poly, mask, value) {
+    const old = poly.get(mask);
+    if (old !== undefined) value = old.add(value);
+    if (value.nonzero()) poly.set(mask, value);
+    else poly.delete(mask);
+  }
+
+  function _product(left, right) {
+    const result = new Map();
+    if (left.size < right.size) [left, right] = [right, left];
+    for (const [a, u] of left) {
+      for (const [b, v] of right) _put(result, a ^ b, u.mul(v));
+    }
+    return result;
+  }
+
+  function _scope(masks) {
+    let mask = 0n;
+    for (const row of masks) mask |= row;
+    return mask;
+  }
+
+  // Both projection passes remove a group of factors and append its
+  // replacements. Keep membership in insertion order so ties, products
+  // and floating-point accumulation follow the original sequence.
+  class ProjectionIndex {
+    constructor(signs, buckets) {
+      this.groups = new Map();
+      this.active = new Map();
+      for (const sign of signs) this.groups.set(sign, {sign, factors:new Set(), size:0});
+      this.hidden = _scope(this.groups.keys());
+      for (const bucket of buckets) this.add(bucket);
+    }
+
+    add(bucket) {
+      const scope = _scope(bucket.keys()) & this.hidden;
+      this.active.set(bucket, scope);
+      for (const sign of _bits(scope)) {
+        const group = this.groups.get(sign);
+        group.factors.add(bucket);
+        group.size += bucket.size;
+      }
+    }
+
+    remove(group) {
+      for (const bucket of group.factors) {
+        for (const sign of _bits(this.active.get(bucket) ^ group.sign)) {
+          const other = this.groups.get(sign);
+          other.factors.delete(bucket);
+          other.size -= bucket.size;
+        }
+        this.active.delete(bucket);
+      }
+      this.groups.delete(group.sign);
+    }
+
+    smallest() {
+      let best;
+      for (const group of this.groups.values()) {
+        if (!best || group.factors.size < best.factors.size ||
+            (group.factors.size === best.factors.size && group.size < best.size)) best = group;
+      }
+      return best;
+    }
+  }
+
+  const zFloat = (a, b) => a || b ? ldexp(..._scaled(a, b)) : 0;
+  function _z_to_complex(num, den, power) {
+    if (!num.nonzero()) return czero;
+    const [denMant, denExp] = _scaled(den.a, den.b);
+    const effMant = Math.sqrt(denMant) * (denExp & 1 ? Math.SQRT2 : 1);
+    const effExp = Math.floor(denExp / 2);
+    const oddSqrt = power & 1 ? Math.SQRT1_2 : 1;
+    const halfPow = Math.floor(power / 2), squareLimit = Math.sqrt(2 ** -1022);
+
+    function part(a, b) {
+      if (!(a || b)) return [0, 0, 0];
+      const [mant, exp] = _scaled(a, b);
+      const shift = exp - effExp - halfPow;
+      return [mant, shift, ldexp(mant / effMant, shift) * oddSqrt];
+    }
+
+    const [reMant, reShift, r] = part(num.a, num.b);
+    const [imMant, imShift, i] = part(num.c, num.d);
+    if ((reMant && Math.abs(r) < squareLimit) || (imMant && Math.abs(i) < squareLimit)) {
+      const dBot = Decimal.fromFloat(effMant), dOdd = Decimal.fromFloat(oddSqrt);
+      const tiny = (mant, shift) => mant ? Decimal.fromFloat(mant).div(dBot)
+        .mul(Decimal.power2(shift)).mul(dOdd) : new Decimal();
+      return complex(tiny(reMant, reShift), tiny(imMant, imShift));
+    }
+    return complex(r, i);
+  }
+
+  // Iteration order breaks ties in min(remaining, key=cost) and in Z8.
+  // Match a 64-bit CPython int set for these non-negative one-bit keys,
+  // including its growth and probing order. No keys are added after removal.
+  const setCapacity = new WeakMap();
+  function orderedSigns(values, copy = false) {
+    const modulus = (1n << 61n) - 1n;
+    let capacity = 8, count = 0;
+    if (copy && values.size * 5 >= 7 * 3) {
+      while (capacity <= values.size * 2) capacity *= 2;
+    }
+    if (copy && setCapacity.get(values) === capacity) return new Set(values);
+    let table = Array(capacity);
+
+    function insert(key) {
+      let perturb = key % modulus;
+      const mask = table.length - 1, bigMask = BigInt(mask);
+      let index = Number(perturb & bigMask);
+      for (;;) {
+        const end = index + 9 <= mask ? index + 9 : index;
+        for (let j = index; j <= end; ++j) {
+          if (table[j] === key) return false;
+          if (table[j] === undefined) { table[j] = key; return true; }
+        }
+        perturb >>= 5n;
+        index = (index * 5 + 1 + Number(perturb & bigMask)) & mask;
+      }
+    }
+
+    for (const key of values) {
+      if (!insert(key)) continue;
+      if (++count * 5 < (table.length - 1) * 3 || copy) continue;
+      const old = table;
+      const goal = count * (count > 50000 ? 2 : 4);
+      while (capacity <= goal) capacity *= 2;
+      table = Array(capacity);
+      for (const k of old) if (k !== undefined) insert(k);
+    }
+    const signs = new Set(table.filter(x => x !== undefined));
+    setCapacity.set(signs, table.length);
+    return signs;
+  }
+
+  function signDifference(values, removed) {
+    const signs = orderedSigns(values);
+    if (Math.floor(signs.size / 4) > removed.size) {
+      const copy = orderedSigns(signs, true);
+      for (const b of removed.keys()) copy.delete(b);
+      return copy;
+    }
+    return orderedSigns(Array.from(signs).filter(b => !removed.has(b)));
+  }
+
+  function _cz_masks(factor) {
+    if (factor.length === 4 && factor[0][0] === "1" && factor[0][1] === 0n &&
+        factor[1][0] === "1" && factor[2][0] === "1" && factor[3][0] === "1" &&
+        factor[3][1] === (factor[1][1] ^ factor[2][1] ^ 1n)) {
+      return [factor[1][1], factor[2][1]];
+    }
+    return null;
+  }
+
+  // Exact inverse identities on the *stored factors*. The compiled
+  // polynomial stays untouched. If a sign occurs only in two consecutive
+  // RY factors with opposite rotations, summing it gives 4 δ(a,t).
+  // Solve that equality just like _align. It may expose another pair.
+  function foldInverseRotations(poly) {
+    const isRy = f => f.length === 4 && f[0][0].startsWith("cos((");
+    const isRz = f => f.length === 2 && f[0][0].startsWith("cos((");
+    if (!poly.hidden || !poly.factors.some(f => isRy(f) && f[0][0].startsWith("cos((-"))) return poly;
+    const angleOf = f => f[0][0].slice(5, -4).replace(/\s/g, "").replace(/^\+/, "");
+    const opposite = a => a.startsWith("-") ? a.slice(1) : "-" + a;
+    const inverse = (a, b) => {
+      if (opposite(a) !== b) return false;
+      // For radians the binary64 cosine is even and the sine odd. For
+      // symbolic angles check the actual encoded coefficients as well.
+      if (!a.includes("pi")) return Number.isFinite(Number(a));
+      const [p, q] = _rotation(a), [r, s] = _rotation(b);
+      return p.equals(r) && q.equals(s.neg());
+    };
+    const visible = bit(poly.n + 1) - 1n;
+    const active = poly.factors.slice(), removed = new Set();
+    const incidence = new Map(), cancellations = new Map(), pending = [];
+    const links = [], keys = [];
+    let power = poly.power;
+
+    function erase(i) {
+      if (keys[i] !== null && cancellations.get(keys[i]) === i) cancellations.delete(keys[i]);
+      for (const pivot of links[i]) {
+        const refs = incidence.get(pivot);
+        refs.delete(i);
+        if (refs.size === 2) pending.push(pivot);
+      }
+      active[i] = null;
+    }
+
+    function record(i, f) {
+      let mask = 0n;
+      for (const [, m] of f) mask |= m;
+      mask &= ~visible;
+      active[i] = f;
+      links[i] = [];
+      keys[i] = null;
+      if (!mask) return;
+      let key, reverse;
+      const sides = _cz_masks(f);
+      if (sides) {
+        const [a, b] = sides.sort(compare);
+        key = reverse = "c" + a.toString(16) + "/" + b.toString(16);
+      } else if (isRz(f)) {
+        const id = "r" + f[1][1].toString(16) + "/";
+        const angle = angleOf(f);
+        key = id + angle;
+        reverse = id + opposite(angle);
+      }
+      if (key !== undefined) {
+        const j = cancellations.get(reverse);
+        if (j !== undefined && (sides || inverse(angleOf(f), angleOf(active[j])))) {
+          if (sides) power -= 4;
+          erase(j);
+          active[i] = null;
+          return;
+        }
+        cancellations.set(key, i);
+        keys[i] = key;
+      }
+      for (const u of _bits(mask)) {
+        const pivot = indexOfBit(u);
+        links[i].push(pivot);
+        if (!incidence.has(pivot)) incidence.set(pivot, new Set());
+        const refs = incidence.get(pivot);
+        refs.add(i);
+        if (refs.size === 2) pending.push(pivot);
+      }
+    }
+
+    for (let i = 0; i < active.length; ++i) record(i, active[i]);
+    while (pending.length) {
+      const pivot = pending.pop(), refs = incidence.get(pivot);
+      if (refs.size !== 2) continue;
+      const [i, j] = refs;
+      let first = active[i], second = active[j];
+      if (!isRy(first) || !isRy(second)) continue;
+      const u = bit(pivot);
+      if (first[2][1] & u) [first, second] = [second, first];
+      const mid = first[3][1] ^ 1n, input = first[2][1], output = second[3][1] ^ 1n;
+      if (!(mid & u) || mid !== second[2][1] || ((input | output) & u)) continue;
+      if (!inverse(angleOf(first), angleOf(second))) continue;
+      erase(i);
+      erase(j);
+      power -= 4;
+      removed.add(pivot);
+      const equality = input ^ output;
+      if (equality & ~visible) {
+        const q = bitLength(equality) - 1, b = bit(q);
+        removed.add(q);
+        const updates = [];
+        for (const idx of Array.from(incidence.get(q) ?? [])) {
+          const next = active[idx].map(([c, m]) => [c, m & b ? m ^ equality : m]);
+          updates.push([idx, next]);
+          erase(idx);
+        }
+        for (const [idx, next] of updates) record(idx, next);
+      } else if (equality) {
+        active.push([["1", 0n], ["1", equality]]);
+        power += 2;
+      }
+    }
+    if (!removed.size) return poly;
+    const images = new Map();
+    for (let q = poly.n + 1; q <= poly.n + poly.hidden; ++q) {
+      if (!removed.has(q)) images.set(q, bit(poly.n + 1 + images.size));
+    }
+    const factors = active.filter(Boolean).map(f => f.map(([c, m]) => {
+      let out = m & visible;
+      for (const u of _bits(m & ~visible)) out ^= images.get(indexOfBit(u));
+      return [c, out];
+    }));
+    return new OutputPolynomial(poly.n, images.size, power, factors);
+  }
+
+  function _fold_signs(poly) {
+    if (!poly.factors.some(f => f.length === 1)) return poly;
+    const factors = poly.factors.slice(), unmatched = new Map();
+    for (const [i, f] of factors.entries()) {
+      if (f.length === 1 && f[0][0] === "1") {
+        const m = f[0][1];
+        if (unmatched.has(m)) {
+          factors[unmatched.get(m)] = factors[i] = [];
+          unmatched.delete(m);
+        } else unmatched.set(m, i);
+      }
+    }
+    // Prefer the last occurrence, as in the Z-before-H polarity rule.
+    for (let i = factors.length - 1; i >= 0 && unmatched.size; --i) {
+      const sides = _cz_masks(factors[i]);
+      if (!sides) continue;
+      let [a, b] = sides;
+      if (unmatched.has(a)) {
+        factors[unmatched.get(a)] = [];
+        unmatched.delete(a);
+        b ^= 1n;
+      }
+      if (unmatched.has(b)) {
+        factors[unmatched.get(b)] = [];
+        unmatched.delete(b);
+        a ^= 1n;
+      }
+      if (a !== sides[0] || b !== sides[1]) {
+        factors[i] = [["1", 0n], ["1", a], ["1", b], ["1", a ^ b ^ 1n]];
+      }
+    }
+    return new OutputPolynomial(poly.n, poly.hidden, poly.power, factors.filter(f => f.length));
+  }
+
+  function* _output_periods(poly, alternatives = null, negative = 0n) {
+    const visible = bit(poly.n + 1) - 1n;
+    let fixed = 1n, linear = 0n;
+    const change = new Map();
+    for (const factor of poly.factors) {
+      const sides = _cz_masks(factor);
+      if (sides) {
+        const [a, b] = sides;
+        if ((a & 1n) && (a & ~visible)) linear ^= b;
+        if ((b & 1n) && (b & ~visible)) linear ^= a;
+        for (const u of _bits(a & ~1n)) {
+          change.set(u, (change.get(u) ?? 0n) ^ b ^ BigInt(Boolean(u & b)));
+        }
+        for (const u of _bits(b & ~1n)) change.set(u, (change.get(u) ?? 0n) ^ a);
+      } else if (factor.length === 1) {
+        const m = factor[0][1];
+        linear ^= m;
+        for (const u of _bits(m & ~1n)) change.set(u, (change.get(u) ?? 0n) ^ 1n);
+      } else {
+        for (const [, mask] of factor) fixed |= mask;
+      }
+    }
+
+    const pivots = new Map(), pending = [];
+    const order = Array.from(change.keys()).sort((a, b) =>
+      compare(Boolean(a & fixed), Boolean(b & fixed)) ||
+      compare(a <= visible, b <= visible) || compare(a, b));
+    flips: for (const u of order) {
+      if ((u & fixed) && (alternatives === null || u <= visible)) continue;
+      let mask = change.get(u), shift = u;
+      while (mask && !(mask === 1n && (u & fixed))) {
+        const pivot = bitLength(mask);
+        if (!pivots.has(pivot)) {
+          if (mask === 1n && (shift & visible) && alternatives !== null) {
+            alternatives.push([(shift & visible) >> 1n, 0n, 0]);
+          }
+          pivots.set(pivot, [mask, shift]);
+          continue flips;
+        }
+        const [other, delta] = pivots.get(pivot);
+        mask ^= other ^ BigInt(parity(other & shift));
+        shift ^= delta;
+      }
+      if (u & fixed) {
+        if ((shift & visible) && (shift & fixed) === u) pending.push([(shift & visible) >> 1n, u]);
+      } else if (u <= visible) yield (shift & visible) >> 1n;
+    }
+    if (!pending.length) return;
+
+    function hiddenFlips(mask) {
+      let flips = 0n;
+      while (mask & ~visible) {
+        const row = pivots.get(bitLength(mask));
+        if (!row || (row[1] & visible)) return null;
+        mask ^= row[0];
+        flips ^= row[1];
+      }
+      return flips & fixed;
+    }
+
+    negative ^= hiddenFlips(linear) ?? 0n;
+    for (const [address, u] of pending) {
+      const affected = hiddenFlips(u);
+      if (affected === null) continue;
+      const balance = bitCount(affected) - 2 * bitCount(negative & affected);
+      alternatives.push([address, affected, u & negative ? -balance : balance]);
+    }
+  }
+
+  function _output_offset(poly, freeMask) {
+    let offset = 0n;
+    for (const factor of poly.factors) {
+      if (!freeMask) break;
+      for (const [, mask] of factor) {
+        const b = mask & ~1n;
+        if ((b & freeMask) && bitCount(b) === 1) {
+          if (mask & 1n) offset |= b;
+          freeMask ^= b;
+        }
+      }
+    }
+    return offset >> 1n;
+  }
+
+  const unique = values => Array.from(new Set(values));
+  function tupleOrder(a, b) {
+    for (let i = 0; i < a.length; ++i) {
+      const cmp = compare(a[i], b[i]);
+      if (cmp) return cmp;
+    }
+    return 0;
+  }
+
+  function _order_candidates(candidates, origin, alternatives, covered, enoughTies, k) {
+    let shared = 0n;
+    for (const [delta, affected, balance] of alternatives) {
+      if (balance < 0) origin ^= delta;
+      if (bitCount(affected) === 1) shared |= affected;
+    }
+    let choices = [origin];
+    const extend = delta => {
+      choices = choices.concat(choices.slice(0, k - choices.length).map(x => x ^ delta));
+    };
+    for (const [delta, affected, balance] of alternatives) {
+      if (affected && !balance && choices.length < k) extend(delta);
+    }
+    if (!enoughTies) {
+      const ranks = new Map(candidates.map((x, i) => [x & covered, i]));
+      const rank = ([delta, affected]) => [
+        bitCount(affected & ~shared), bitCount(affected), ranks.get((origin ^ delta) & covered) ?? k,
+      ];
+      for (const [delta, affected] of alternatives.slice().sort((a, b) => tupleOrder(rank(a), rank(b)))) {
+        if (choices.length >= k) break;
+        if (affected) choices.push(origin ^ delta);
+        else extend(delta);
+      }
+    }
+    return unique(candidates.slice(0, 1).concat(choices, candidates)).slice(0, k);
+  }
+
+  function _representative(x, periods) {
+    for (let i = periods.length - 1; i >= 0; --i) {
+      const next = x ^ periods[i];
+      if (next < x) x = next;
+    }
+    return x;
+  }
+
+  function _rank_pairs(rows, alternatives) {
+    const center = rows.reduce((best, row) => compareProb(row[0], best[0]) > 0 ? row : best)[1];
+    const weights = new Map(rows.map(([p, x]) => [x ^ center, Number(p)]));
+    if (alternatives.some(([delta]) => !weights.has(delta))) return [];
+    const pairs = [];
+    for (const [i, [x, a]] of alternatives.entries()) {
+      for (const [y, b] of alternatives.slice(0, i)) {
+        if ((a & b) || weights.has(x ^ y)) continue;
+        const coupled = alternatives.some(([, m]) => (m & a) && (m & b) && bitCount(m ^ a ^ b) <= 1);
+        pairs.push([coupled, weights.get(x) * weights.get(y), center ^ x ^ y]);
+      }
+    }
+    return pairs.sort((a, b) => tupleOrder(b, a)).map(([, , x]) => x);
+  }
+
+  const rowOrder = (a, b) => compareProb(b[0], a[0]) || compare(a[1], b[1]);
+
+  function* _ordered_words(candidates, alternatives, periods, rows, k) {
+    // This must be lazy. The caller scores each yielded word before we
+    // decide which pairs or phases get the remaining slots.
+    const groups = 1 + Number(BigInt(k - 1) >> BigInt(periods.length));
+    const axes = (alternatives || []).filter(([, affected]) => !affected).map(([d]) => d);
+    if (groups === 1 || !alternatives?.length || (periods.length && !axes.length)) {
+      yield* candidates;
+      return;
+    }
+    const reserve = axes.length ? Math.floor((groups - 1) / 2) : 0;
+    const start = Math.min(1 + alternatives.length, k - reserve);
+    yield* candidates.slice(0, start);
+    if (start >= candidates.length) return;
+    if (!axes.length) {
+      const n = alternatives.length;
+      const tail = n * (n - 1) / 2 <= Math.max(8 * k, 128) ? _rank_pairs(rows, alternatives) : [];
+      yield* unique(tail.concat(candidates.slice(start))).slice(0, k - start);
+      return;
+    }
+    let shifts = [0n];
+    for (const axis of axes) {
+      if (shifts.length >= k) break;
+      shifts = shifts.concat(shifts.slice(0, k - shifts.length).map(x => x ^ axis));
+    }
+    const seen = new Set(rows.map(([, x]) => _representative(x, periods))), tail = [];
+    for (const [, x] of rows.slice().sort(rowOrder)) {
+      for (const d of shifts.slice(1)) {
+        const first = _representative(x ^ d, periods);
+        if (!seen.has(first)) {
+          tail.push(x ^ d);
+          seen.add(first);
+        }
+      }
+      if (tail.length >= k - start) break;
+    }
+    yield* unique(tail.concat(candidates.slice(start))).slice(0, k - start);
+  }
+
+  // Top-k readout ---------------------------------------------------------
+  // For an affine hidden phase, summing u gives the *same* indicator
+  // 1+χ(L) immediately. Keep it factored instead of expanding e.g. a
+  // 32-wire Deutsch–Jozsa oracle into billions of Walsh terms.
+  function affineProjection(poly, visible) {
+    if (!poly.hidden) return null;
+    const linear = new Map(), rest = [];
+    function include(mask, other) {
+      for (const u of _bits(mask & ~visible)) linear.set(u, (linear.get(u) ?? 0n) ^ other);
+    }
+    for (const f of poly.factors) {
+      if (!f.some(([, m]) => m & ~visible)) {
+        rest.push(f);
+        continue;
+      }
+      if (f.length === 1) { include(f[0][1], 1n); continue; }
+      const sides = _cz_masks(f);
+      if (!sides) return null;
+      const [a, b] = sides;
+      if ((a & ~visible) && (b & ~visible)) return null;
+      if (a & ~visible) include(a, b);
+      else include(b, a);
+      // The residual visible-only CZ has constant magnitude.
+    }
+    for (const m of linear.values()) if (m) rest.push([["1", 0n], ["1", m]]);
+    return rest;
+  }
+
+  function decodeFactors(poly, visibleMask, coefficients) {
+    const active = [];
+    let hiddenMask = 0n, negative = 0n;
+    for (const [position, factor] of poly.factors.entries()) {
+      const coeffs = coefficients[position];
+      if (factor.length === 2 && factor[0][0].startsWith("(1+exp(i*(")) {
+        const mask = factor[1][1];
+        if ((_scaled(coeffs[0].c, coeffs[0].d)[0] < 0) !== Boolean(mask & 1n)) {
+          negative ^= mask & ~1n;
+        }
+      }
+      const d = new Map();
+      for (const [i, [, m]] of factor.entries()) {
+        hiddenMask |= m & ~visibleMask;
+        _put(d, m, coeffs[i]);
+      }
+      active.push(d);
+    }
+
+    if (poly.hidden >= 12) {
+      const affine = affineProjection(poly, visibleMask);
+      if (affine) {
+        const decoded = affine.map(f => {
+          const [c] = _coefficients(f);
+          const terms = new Map();
+          for (const [i, [, m]] of f.entries()) _put(terms, m, c[i]);
+          return Array.from(terms, ([m, v]) => [v, m]);
+        });
+        return {decoded, negative};
+      }
+    }
+
+    const index = new ProjectionIndex(_bits(hiddenMask), active);
+    for (const group of index.groups.values()) {
+      if (!group.factors.size) continue;
+      let estSize = 1;
+      for (const d of group.factors) estSize *= d.size;
+      if (estSize <= 512) {
+        index.remove(group);
+        let prod = new Map([[0n, _ONE]]);
+        for (const d of group.factors) prod = _product(prod, d);
+        const summed = new Map();
+        for (const [m, v] of prod) if (!(m & group.sign)) summed.set(m, v.mul(2n));
+        if (summed.size) index.add(summed);
+      }
+    }
+    const decoded = Array.from(index.active.keys(), d => Array.from(d, ([m, v]) => [v, m]));
+    return {decoded, negative};
+  }
+
+  function floatPut(bucket, mask, value) {
+    const next = cadd(bucket.get(mask) ?? czero, value);
+    if (next.real !== 0 || next.imag !== 0) bucket.set(mask, next);
+    else bucket.delete(mask);
+  }
+
+  // A common positive power of two does not affect a projected ranking.
+  // Bound the intermediate exponents before multiplying or squaring.
+  function binaryExponent(value) {
+    scratch.setFloat64(0, value);
+    return ((scratch.getUint32(0) >>> 20) & 2047) - 1023;
+  }
+
+  function balanceBucket(bucket) {
+    let peak = 0;
+    for (const v of bucket.values()) peak = Math.max(peak, Math.abs(v.real), Math.abs(v.imag));
+    if (peak && (peak > 16 || peak < 1 / 16)) {
+      const shift = -binaryExponent(peak);
+      for (const [m, v] of bucket) bucket.set(m, complex(ldexp(v.real, shift), ldexp(v.imag, shift)));
+    }
+    return bucket;
+  }
+
+  function floatProduct(left, right) {
+    const next = new Map();
+    for (const [m1, v1] of left) {
+      for (const [m2, v2] of right) floatPut(next, m1 ^ m2, cmul(v1, v2));
+    }
+    return balanceBucket(next);
+  }
+
+  function projectHidden(decoded, visibleMask) {
+    const buckets = [];
+    for (const terms of decoded) {
+      const fd = new Map();
+      let shift = 0;
+      for (const [c] of terms) {
+        shift = Math.max(shift, bitLength(c.a), bitLength(c.b), bitLength(c.c), bitLength(c.d));
+      }
+      if (shift < 512) shift = 0;
+      const value = (a, b) => {
+        if (!shift) return zFloat(a, b);
+        const [mant, exp] = _scaled(a, b);
+        return ldexp(mant, exp - shift);
+      };
+      for (const [c, m] of terms) {
+        const val = complex(value(c.a, c.b), value(c.c, c.d));
+        floatPut(fd, m & ~1n, m & 1n ? cneg(val) : val);
+      }
+      if (fd.size) buckets.push(balanceBucket(fd));
+    }
+
+    function* hiddenSigns() {
+      for (const bucket of buckets) {
+        for (const m of bucket.keys()) yield* _bits(m & ~visibleMask);
+      }
+    }
+
+    const index = new ProjectionIndex(orderedSigns(hiddenSigns()), buckets);
+    let pinned = false;
+    while (index.groups.size) {
+      const group = index.smallest();
+      const {sign:ub, factors:withU} = group;
+      index.remove(group);
+      if (!withU.size) continue;
+      let est = 1;
+      for (const b of withU) {
+        est *= b.size;
+        if (est > 4096) break;
+      }
+      if (est > 4096 && withU.size > 2) {
+        pinned = true;
+        for (const b of withU) {
+          const next = new Map();
+          for (const [m, v] of b) floatPut(next, m & ~ub, v);
+          if (next.size) index.add(balanceBucket(next));
+        }
+        continue;
+      }
+      let prod = new Map([[0n, cone]]);
+      for (const b of withU) prod = floatProduct(prod, b);
+      const summed = new Map();
+      for (const [m, v] of prod) {
+        if (!(m & ub)) summed.set(m, complex(v.real * 2, v.imag * 2));
+      }
+      if (summed.size) index.add(balanceBucket(summed));
+    }
+    return {buckets:[...index.active.keys()], pinned};
+  }
+
+  function buildBlocks(buckets, visibleMask) {
+    const gf2 = new Map(), remaining = [];
+    for (const b of buckets) {
+      if (b.size === 2 && !(_scope(b.keys()) & ~visibleMask)) {
+        const [[m0, v0], [m1, v1]] = b;
+        // Only exact cancellation rules out one parity.
+        if (ceq(v0, v1) || ceq(v0, cneg(v1))) {
+          let row = (m0 ^ m1) & visibleMask, rhs = Number(!ceq(v0, v1));
+          while (row) {
+            const msb = bit(bitLength(row) - 1);
+            if (gf2.has(msb)) {
+              const [pm, pr] = gf2.get(msb);
+              row ^= pm;
+              rhs ^= pr;
+            } else {
+              gf2.set(msb, [row, rhs]);
+              break;
+            }
+          }
+          continue;
+        }
+      }
+      remaining.push(b);
+    }
+
+    const pivots = Array.from(gf2.keys()).sort(compare);
+    function substGf2Bucket(b) {
+      if (!gf2.size) return b;
+      const out = new Map();
+      for (const [m, v] of b) {
+        let cur = m, flip = 0;
+        for (let j = pivots.length - 1; j >= 0; --j) {
+          const piv = pivots[j];
+          if (cur & piv) {
+            const [pm, pr] = gf2.get(piv);
+            cur ^= pm;
+            flip ^= pr;
+          }
+        }
+        floatPut(out, cur, flip ? cneg(v) : v);
+      }
+      return out;
+    }
+
+    const blocks = [];
+    for (const b of remaining.map(substGf2Bucket)) {
+      const sm = _scope(b.keys()) & visibleMask;
+      if (sm) blocks.push([sm, b]);
+    }
+    // A union can never fit a previously rejected earlier block. Recheck
+    // the current block after each merge, preserving the first-match order.
+    for (let i = 0; i < blocks.length; ++i) {
+      for (let j = i + 1; j < blocks.length; ++j) {
+        const [m1, b1] = blocks[i], [m2, b2] = blocks[j];
+        if ((m1 & m2) && bitCount(m1 | m2) <= 11) {
+          blocks[i] = [m1 | m2, floatProduct(b1, b2)];
+          blocks.splice(j, 1);
+          j = i;
+        }
+      }
+    }
+
+    function complete(independent) {
+      let full = independent << 1n;
+      for (const piv of pivots) {
+        const [pm, pr] = gf2.get(piv);
+        if (pr ^ parity(pm & ~piv & full)) full |= piv;
+      }
+      return full >> 1n;
+    }
+
+    return {blocks, pivots, complete};
+  }
+
+  // Fast Walsh–Hadamard transform on a single block's local support.
+  function blockTable(sm, bucket, k) {
+    if (bitCount(sm) > 11) return wideBlockTable(sm, bucket, k);
+    const qBits = Array.from(_bits(sm)), size = 2 ** qBits.length;
+    const bitPos = new Map(qBits.map((b, i) => [b, i]));
+    const vec = Array(size).fill(czero);
+    for (const [m, v] of bucket) {
+      let loc = 0;
+      for (const lsb of _bits(m & sm)) loc += 2 ** bitPos.get(lsb);
+      vec[loc] = cadd(vec[loc], v);
+    }
+    for (let step = 1; step < size; step *= 2) {
+      for (let i = 0; i < size; i += 2 * step) {
+        for (let j = i; j < i + step; ++j) {
+          const u = vec[j], w = vec[j + step];
+          vec[j] = cadd(u, w);
+          vec[j + step] = csub(u, w);
+        }
+      }
+    }
+    const table = [];
+    for (let loc = 0; loc < size; ++loc) {
+      const weight = normSq(vec[loc]);
+      if (weight > 0) {
+        let xSub = 0n;
+        for (let j = 0; j < qBits.length; ++j) if (Math.floor(loc / 2 ** j) % 2) xSub |= qBits[j] >> 1n;
+        table.push([weight, xSub]);
+      }
+    }
+    table.sort((a, b) => compare(b[0], a[0]));
+    return table.slice(0, k);
+  }
+
+  // A single Walsh factor can involve hundreds of wires yet depend on
+  // only one or two parities. Perform the same butterflies on independent
+  // coordinates. Dropping dependent vector indices removes only additions
+  // with zero. High pivots retain the original low-to-high butterfly order.
+  function wideBlockTable(sm, bucket, k) {
+    const basis = new Map();
+    for (let mask of bucket.keys()) {
+      mask &= sm;
+      while (mask) {
+        const high = bit(bitLength(mask) - 1);
+        if (!basis.has(high)) { basis.set(high, mask); break; }
+        mask ^= basis.get(high);
+      }
+    }
+    const pivots = Array.from(basis.keys()).sort(compare);
+    const support = _scope(pivots), equations = new Map();
+    for (const pivot of pivots) {
+      let row = basis.get(pivot);
+      for (const lower of _bits((row ^ pivot) & support)) row ^= basis.get(lower);
+      basis.set(pivot, row);
+      // Express this frequency in terms of low *address* pivots, so
+      // setting all free bits to zero gives the least physical address.
+      let rhs = pivot;
+      while (row) {
+        const low = row & -row, other = equations.get(low);
+        if (!other) { equations.set(low, [row ^ low, rhs]); break; }
+        row ^= low | other[0];
+        rhs ^= other[1];
+      }
+    }
+    const solveOrder = Array.from(equations.keys()).sort((a, b) => compare(b, a));
+    function address(loc, free) {
+      let z = free;
+      for (const low of solveOrder) {
+        const [mask, rhs] = equations.get(low);
+        if (parity(mask & z) ^ parity(rhs & loc)) z |= low;
+      }
+      return z >> 1n;
+    }
+
+    // Stream a sparse FWHT instead of allocating an array of 2^rank cells.
+    const best = [];
+    function butterfly(i, terms, loc) {
+      if (!terms.size) return;
+      if (i === pivots.length) {
+        const p = normSq(terms.get(0n));
+        if (p > 0 && (best.length < k || p >= best[0][0])) {
+          heapPush(best, [p, -address(loc, 0n)]);
+          if (best.length > k) heapPop(best);
+        }
+        return;
+      }
+      const pivot = pivots[i], pos = new Map(), neg = new Map();
+      for (const [m, v] of terms) {
+        floatPut(pos, m & ~pivot, v);
+        floatPut(neg, m & ~pivot, m & pivot ? cneg(v) : v);
+      }
+      butterfly(i + 1, pos, loc);
+      butterfly(i + 1, neg, loc | pivot);
+    }
+    const terms = new Map();
+    for (const [m, v] of bucket) floatPut(terms, m & support, v);
+    butterfly(0, terms, 0n);
+
+    const shifts = [0n];
+    for (const u of _bits(sm & ~_scope(solveOrder))) {
+      if (shifts.length >= k) break;
+      const delta = address(0n, u), count = Math.min(shifts.length, k - shifts.length);
+      for (let j = 0; j < count; ++j) shifts.push(shifts[j] ^ delta);
+    }
+    const result = [];
+    for (const [p, minusX] of best) {
+      for (const delta of shifts) result.push([p, (-minusX) ^ delta]);
+    }
+    return result.sort(rowOrder).slice(0, k);
+  }
+
+  function heapPush(heap, item) {
+    let i = heap.length;
+    heap.push(item);
+    while (i > 0) {
+      const p = Math.floor((i - 1) / 2);
+      if (tupleOrder(item, heap[p]) >= 0) break;
+      heap[i] = heap[p];
+      i = p;
+    }
+    heap[i] = item;
+  }
+
+  function heapPop(heap) {
+    const best = heap[0], last = heap.pop();
+    if (heap.length) {
+      let i = 0;
+      while (2 * i + 1 < heap.length) {
+        let child = 2 * i + 1;
+        if (child + 1 < heap.length && tupleOrder(heap[child + 1], heap[child]) < 0) ++child;
+        if (tupleOrder(heap[child], last) >= 0) break;
+        heap[i] = heap[child];
+        i = child;
+      }
+      heap[i] = last;
+    }
+    return best;
+  }
+
+  function cartesianPool(tables, complete, offset, k) {
+    // Pack the index tuple in mixed radix with the first index most
+    // significant. Integer order is exactly lexicographic tuple order.
+    const strides = Array(tables.length);
+    let stride = 1n;
+    for (let j = tables.length - 1; j >= 0; --j) {
+      strides[j] = stride;
+      stride *= BigInt(tables[j].length);
+    }
+    const pool = [], seen = new Set(), cap = Math.max(k * 8, 128);
+    const indices = Array(tables.length).fill(0);
+    const weighted = [], normalized = [];
+    for (const [i, table] of tables.entries()) {
+      if (table.some(([p]) => p !== 1)) {
+        weighted.push(i);
+        normalized[i] = table.map(([p]) => {
+          const e = binaryExponent(p);
+          return [ldexp(p, -e), e];
+        });
+      }
+    }
+    function priority(key, changed) {
+      let prob = 1, power = 0;
+      for (const j of weighted) {
+        const w = normalized[j][indices[j] + Number(changed === j)];
+        prob *= w[0];
+        power += w[1];
+        if (prob >= 2) { prob /= 2; ++power; }
+      }
+      return [-power, -prob, key];
+    }
+    const queue = [priority(0n, -1)];
+    while (queue.length && pool.length < cap) {
+      const [, , key] = heapPop(queue);
+      let x = 0n, last = 0;
+      for (let i = 0; i < tables.length; ++i) {
+        indices[i] = Number((key / strides[i]) % BigInt(tables[i].length));
+        if (indices[i]) last = i;
+        x |= tables[i][indices[i]][1];
+      }
+      const word = complete(x ^ offset);
+      if (!seen.has(word)) {
+        seen.add(word);
+        pool.push(word);
+      }
+      // Give every tuple one parent by decrementing its last nonzero
+      // entry. Its parent must pop earlier (greater weight or smaller
+      // tied tuple). The same heap order needs no set of all full tuples.
+      for (let i = last; i < tables.length; ++i) {
+        if (indices[i] + 1 >= tables[i].length) continue;
+        const next = key + strides[i];
+        heapPush(queue, priority(next, i));
+      }
+    }
+    return pool;
+  }
+
+  function projectedCandidates(poly, requested, visibleMask, negative, buckets, pinned, refine) {
+    const {blocks, pivots, complete} = buildBlocks(buckets, visibleMask);
+    const k = pinned ? Math.max(requested, 16) : requested;
+    const alternatives = pinned ? [] : null;
+    const periods = poly.hidden ? Array.from(_output_periods(poly, alternatives, negative)) : [];
+    const enoughTies = bit(periods.length) >= BigInt(k);
+    const tables = [];
+    let covered = 0n;
+    for (const [sm, b] of blocks) {
+      covered |= sm;
+      const table = blockTable(sm, b, k);
+      if (table.length) tables.push(table);
+    }
+
+    const independent = visibleMask & ~1n & ~_scope(pivots);
+    const freeMask = independent & ~covered;
+    const origin = pinned ? _output_offset(poly, independent) : 0n;
+    const offset = origin & (freeMask >> 1n);
+    const free = Array.from(_bits(freeMask >> 1n));
+    const deferFree = pinned && tables.length > 0;
+    if (!deferFree) {
+      for (const b of free) tables.push([[1, 0n], [1, b]]);
+    }
+
+    let candidates = [];
+    if (tables.length || pivots.length) {
+      const pool = cartesianPool(tables, complete, offset, k);
+      // Re-score every pooled word against every contracted output factor.
+      const allItems = buckets.filter(b => _scope(b.keys()) & visibleMask)
+        .map(b => Array.from(b, ([m, v]) => [m & visibleMask, v]));
+      const rescored = [];
+      for (const x of pool) {
+        const zn = x << 1n;
+        let amp = cone, power = 0;
+        for (const items of allItems) {
+          let acc = czero;
+          for (const [m, v] of items) acc = parity(m & zn) ? csub(acc, v) : cadd(acc, v);
+          amp = cmul(amp, acc);
+          if (ceq(amp, czero)) break;
+          const peak = Math.max(Math.abs(amp.real), Math.abs(amp.imag));
+          if (peak > 2 ** 256 || peak < 2 ** -256) {
+            const e = binaryExponent(peak);
+            amp = complex(ldexp(amp.real, -e), ldexp(amp.imag, -e));
+            power += 2 * e;
+          }
+        }
+        const p = normSq(amp), e = binaryExponent(p);
+        rescored.push([p ? power + e : -Infinity, ldexp(p, -e), x]);
+      }
+      rescored.sort((a, b) => compare(b[0], a[0]) || compare(b[1], a[1]));
+      candidates = rescored.slice(0, k).map(([, , x]) => x);
+      if (alternatives?.length) {
+        candidates = _order_candidates(candidates, complete(origin), alternatives, covered >> 1n, enoughTies, k);
+      }
+      if (deferFree && !enoughTies) {
+        const seen = new Set(candidates);
+        const affine = complete(0n);
+        for (let i = free.length - 1; i >= 0 && candidates.length < k; --i) {
+          const delta = complete(free[i]) ^ affine;
+          for (const x of candidates.slice()) {
+            if (!seen.has(x ^ delta)) {
+              candidates.push(x ^ delta);
+              seen.add(x ^ delta);
+              if (candidates.length === k) break;
+            }
+          }
+        }
+      }
+      if (refine) candidates = refine(candidates, freeMask >> 1n, rescored, k);
+    }
+    if (!candidates.length) candidates = [0n];
+    return {candidates, alternatives, periods, enoughTies, k};
+  }
+
+  const isPhase = first => first.startsWith("(1+exp(i*(") && first.endsWith(")))");
+  function xor_to_z8(uMask, cb) {
+    const sign = cb ? -1 : 1;
+    const bits = Array.from(_bits(uMask));
+    const out = cb ? [[0n, 1]] : [];
+    for (const [i, b1] of bits.entries()) {
+      out.push([b1, sign & 7]);
+      for (let j = i + 1; j < bits.length; ++j) {
+        out.push([b1 | bits[j], (-2 * sign) & 7]);
+        for (let l = j + 1; l < bits.length; ++l) out.push([b1 | bits[j] | bits[l], 4]);
+      }
+    }
+    return out;
+  }
+
+  // Algebraic readout ----------------------------------------------------
+  // The one scoring route evaluates
+  //
+  //   Σ_u ω^P(u) ∏_j W_j(parity(mask_j & u)),    ω = exp(iπ/4).
+  //
+  // P is the Wid Z8 polynomial. A two-entry weight retains the *exact*
+  // coefficient pair of a rotation whose ratio isn't an eighth root.
+  // Z[ω] is closed under + and ×; ω⁴ = -1, √2 = ω - ω³. Converting
+  // a coefficient from Wid's _Z and turning it by ω costs no rounding.
+  class Cyclotomic {
+    constructor(a, b, c, d, exponent = 0) {
+      this.exponent = exponent;
+      this.a = a;
+      this.b = b;
+      this.c = c;
+      this.d = d;
+    }
+    static fromZ({a, b, c, d}) { return new Cyclotomic(a, b + d, c, d - b); }
+    nonzero() { return Boolean(this.a || this.b || this.c || this.d); }
+    equals(o) { return this.exponent === o.exponent && this.a === o.a && this.b === o.b && this.c === o.c && this.d === o.d; }
+    add(o) {
+      if (this.exponent > o.exponent) return o.add(this);
+      const k = BigInt(o.exponent - this.exponent);
+      return new Cyclotomic(this.a + (o.a << k), this.b + (o.b << k),
+                            this.c + (o.c << k), this.d + (o.d << k), this.exponent);
+    }
+    sub(o) { return this.add(o.turn(4)); }
+
+    turn(k) {
+      const {a, b, c, d} = this;
+      switch (k & 7) {
+        case 0: return this;
+        case 1: return new Cyclotomic(-d, a, b, c, this.exponent);
+        case 2: return new Cyclotomic(-c, -d, a, b, this.exponent);
+        case 3: return new Cyclotomic(-b, -c, -d, a, this.exponent);
+        case 4: return new Cyclotomic(-a, -b, -c, -d, this.exponent);
+        case 5: return new Cyclotomic(d, -a, -b, -c, this.exponent);
+        case 6: return new Cyclotomic(c, d, -a, -b, this.exponent);
+        case 7: return new Cyclotomic(b, c, d, -a, this.exponent);
+      }
+    }
+
+    mul(o) {
+      if (this === UNIT) return o;
+      if (o === UNIT) return this;
+      const {a, b, c, d} = this, {a: e, b: f, c: g, d: h} = o;
+      return new Cyclotomic(a*e - b*h - c*g - d*f, a*f + b*e - c*h - d*g,
+                            a*g + b*f + c*e - d*h, a*h + b*g + c*f + d*e, this.exponent + o.exponent);
+    }
+
+    // Convert only once, after the entire algebraic sum. When b and d
+    // have different parity, multiply both sides of the quotient by 2.
+    amplitude(denom, power) {
+      power -= 2 * this.exponent;
+      const {a, b, c, d} = this;
+      if ((b - d) & 1n) return _z_to_complex(new _Z(2n*a, b-d, 2n*c, b+d), denom, power + 2);
+      return _z_to_complex(new _Z(a, (b-d)/2n, c, (b+d)/2n), denom, power);
+    }
+    key() { return `${this.a},${this.b},${this.c},${this.d}`; }
+  }
+
+  const UNIT = Cyclotomic.fromZ(_ONE), NIL = Cyclotomic.fromZ(_ZERO);
+  const TWO = UNIT.add(UNIT), ROOT2 = UNIT.turn(1).sub(UNIT.turn(3));
+
+  function relativeTurn(a, b) {
+    for (const k of [0, 4, 2, 6, 1, 7, 3, 5]) if (b.equals(a.turn(k))) return k;
+    return -1;
+  }
+
+  // For f = Σ c_m [m·x]_2 (mod 8), Δ_a Δ_b Δ_c f = 4 T(a,b,c),
+  // T = XOR_{odd c_m} m ⊗ m ⊗ m. A direction in the radical of T has
+  // only even linear and 4-divisible pair coefficients in f. Find the
+  // full radical without expanding a cubic polynomial. Repeated indices
+  // matter: e.g. the third difference of f(x) = x need not vanish.
+  function phaseSignature(masks) {
+    const odd = new Set();
+    for (const m of masks) if (m && !odd.delete(m)) odd.add(m);
+    const diagonal = new Map();
+    for (const m of odd) for (const u of _bits(m)) {
+      diagonal.set(u, (diagonal.get(u) || 0n) ^ m);
+    }
+    // T(a,a,b) is bilinear in characteristic two. Its rows are also
+    // rows of the full flattening. Stop once they span all odd masks.
+    const span = linearBasis(odd), diag = linearBasis(diagonal.values());
+    let rows = span;
+    if (diag.length !== span.length) {
+      const mixed = new Map();
+      for (const m of odd) {
+        let rest = m;
+        for (const u of _bits(m)) {
+          rest ^= u;
+          for (const v of _bits(rest)) {
+            const pair = u | v;
+            mixed.set(pair, (mixed.get(pair) || 0n) ^ m);
+          }
+        }
+      }
+      const combined = linearBasis(diag.concat([...mixed.values()]));
+      if (combined.length < span.length) rows = combined;
+    }
+    return {rows, rank: rows.length, diagonalRank: diag.length, odd: odd.size};
+  }
+
+  // Affine Gaussian elimination followed by the quadratic Gauss sum.
+  // Keep arbitrary weights and the support of the third difference as
+  // parameters. The remaining directions admit Dickson pair elimination
+  // or an i-valued one-bit trace, even if every variable met a T gate.
+  function reducePhaseProgram(poly, instructions, deltas, hidden = (bit(poly.hidden) - 1n) << BigInt(poly.n + 1)) {
+    const visible = bit(poly.n + 1) - 1n;
+    const basis = new Map(), checks = [];
+    let free = hidden, protectedBits = 0n, twos = 0, roots = 0, planes = 0, constraints = 0;
+
+    // A row is left · b = right · (1,x,t), where t names the new
+    // independent parities. Reuse a pivot's bit position for its t.
+    function bind(mask, protect) {
+      let left = mask & hidden, right = mask & visible;
+      while (left) {
+        const u = left & -left, row = basis.get(u);
+        if (!row) {
+          free ^= u;
+          if (protect) { protectedBits |= u; right ^= u; }
+          basis.set(u, {left, right});
+          return;
+        }
+        left ^= row.left;
+        right ^= row.right;
+      }
+      if (!protect && right) checks.push(right);
+    }
+    function translate(mask) {
+      let left = mask & hidden, right = mask & visible;
+      while (left) {
+        const u = left & -left, row = basis.get(u);
+        if (row) { left ^= row.left; right ^= row.right; }
+        else { left ^= u; right ^= u; }
+      }
+      return right;
+    }
+    for (const mask of deltas) bind(mask, false);
+    const pivots = basis.size;
+    const turns = new Map(), rest = [];
+    let constant = 0;
+    // Combine equal parities before classifying them. Two T phases
+    // on the same parity, for instance, give one even turn.
+    for (const op of instructions) {
+      if (op[0] !== "phase") { rest.push(op); continue; }
+      let [, m, c] = op;
+      if (pivots) m = translate(m);
+      if (m & 1n) { constant += c; c = -c; m ^= 1n; }
+      if (m) turns.set(m, ((turns.get(m) || 0) + c) & 7);
+    }
+    const odd = [];
+    for (const [m, c] of turns) if ((c & 1) && (m & hidden)) odd.push(m);
+    // Include external bits here so that the symbolic result is correct
+    // for every output y. A second pass can specialize them to one word.
+    const signature = phaseSignature(odd);
+    for (const m of signature.rows) bind(m & hidden, true);
+    for (const [op, m] of rest) if (op === "weight") bind(m & hidden, true);
+    // A full-rank set of protected parities leaves no quadratic direction.
+    // Preserve the original sparse masks in this case.
+    if (!free && !pivots) {
+      return {instructions, checks, bits: Array.from(_bits(hidden)), pivots, twos, roots, planes, constraints};
+    }
+
+    const reduced = [], graph = new Map();
+    for (const u of _bits(free)) graph.set(u, {c: 0, links: 0n, low: 0n});
+    // For each free bit u keep c*u + 4*u*L, where L is an affine XOR
+    // of its neighbours. Terms on external bits can pass straight through.
+    function phase(m, c) {
+      c &= 7;
+      if (!m || !c) return;
+      const external = m & ~free;
+      if (external) reduced.push(["phase", external, c]);
+      for (const u of _bits(m & free)) {
+        const row = graph.get(u);
+        row.c = (row.c + c) & 7;
+        // The pair coefficient in a lifted XOR is -2*c. Add its
+        // low two bits in parallel. All low bits must cancel on free
+        // directions, leaving 4*u*L. Cubics cancel by construction.
+        if (c & 1) {
+          row.links ^= row.low & (m ^ u);
+          row.low ^= m ^ u;
+        }
+        if (c & 2) row.links ^= m ^ u;
+      }
+    }
+    function cz(a, b) {
+      if ((a & ~free) && (b & ~free)) reduced.push(["cz", a & ~free, b & ~free]);
+      for (const u of _bits(a & free)) graph.get(u).links ^= b;
+      for (const u of _bits(b & free)) graph.get(u).links ^= a;
+      for (const u of _bits(a & b & free)) graph.get(u).c ^= 4;
+    }
+    function take(u) {
+      const row = graph.get(u);
+      graph.delete(u);
+      free ^= u;
+      for (const v of _bits(row.links & free)) graph.get(v).links ^= u;
+      return row;
+    }
+    for (const [m, c] of turns) if (c) phase(translate(m), c);
+    for (const [op, m, a, b] of rest) {
+      if (op === "cz") cz(translate(m), translate(a));
+      else reduced.push([op, translate(m), a, b]);
+    }
+    for (const row of graph.values()) {
+      if (row.low || (row.c & 1)) throw new Error("Non-quadratic direction in Gauss elimination");
+    }
+    while (free) {
+      const {c, links} = take(free & -free);
+      if (c & 2) {
+        // 1 + i^s (-1)^L = √2 ω^s i^(-s L), s = ±1.
+        const s = c === 2 ? 1 : -1;
+        ++roots;
+        constant += s;
+        phase(links, -2 * s);
+      } else {
+        // 1 + (-1)^(L XOR c/4) = 2 [L = c/4].
+        ++twos;
+        const row = links ^ BigInt(c >> 2), candidates = row & free;
+        if (candidates) {
+          // Σ_{u,v} (-1)^(uv + uR + vS) = 2 (-1)^(RS).
+          ++planes;
+          const v = candidates & -candidates, sub = row ^ v;
+          const other = take(v);
+          phase(sub, other.c);
+          cz(sub, other.links);
+        } else if (row) { checks.push(row); ++constraints; }
+      }
+    }
+    if (constant & 7) reduced.push(["phase", 1n, constant & 7]);
+    // A quadratic sum can constrain a formerly protected parity. Solve
+    // that constraint once as well. Every pass removes at least one bit.
+    if (checks.some(m => m & protectedBits)) {
+      const next = reducePhaseProgram(poly, reduced, checks, protectedBits);
+      next.twos += twos;
+      next.roots += roots;
+      next.pivots += pivots;
+      next.planes += planes;
+      next.constraints += constraints;
+      return next;
+    }
+    return {instructions: reduced, checks, bits: Array.from(_bits(protectedBits)), pivots, twos, roots, planes, constraints};
+  }
+
+  // Pivot on the lowest bit, so enumerating the free bits in ascending
+  // order gives the lowest accepted words even when checks overlap.
+  function supportedWords(n, checks, count) {
+    const rows = new Map();
+    let free = bit(n + 1) - 2n;
+    for (let row of checks) {
+      while (row > 1n) {
+        const mask = row & ~1n, pivot = mask & -mask;
+        if (rows.has(pivot)) row ^= rows.get(pivot);
+        else { rows.set(pivot, row); free ^= pivot; break; }
+      }
+      if (row === 1n) return [];
+    }
+    const pivots = [...rows].sort(([a], [b]) => compare(b, a));
+    const out = [];
+    for (let i = 0; i < count; ++i) {
+      let word = 1n, code = BigInt(i), rest = free;
+      while (code && rest) {
+        const u = rest & -rest;
+        if (code & 1n) word |= u;
+        code >>= 1n;
+        rest ^= u;
+      }
+      if (code) break;
+      for (const [u, row] of pivots) if (parity(word & row)) word |= u;
+      out.push(word >> 1n);
+    }
+    return out;
+  }
+
+  // The coefficients of 1, ω, i, ω³ already combine opposite phases.
+  // Compute the norm in Z[√2] before converting either component to a
+  // display number. This keeps exact ties, cancellations and tiny scores.
+  function surdValue(a, b, exponent) {
+    if (!a && !b) return 0;
+    const [mant, exp] = _scaled(a, b);
+    return exp - exponent < -1021
+      ? Decimal.fromFloat(mant).mul(Decimal.power2(exp - exponent))
+      : ldexp(mant, exp - exponent);
+  }
+
+  // ζ = exp(iπ/8). Only a global unit of ζ can remain outside Z[ω].
+  const zetaNumerator = UNIT.add(UNIT.turn(1));
+  const zetaNorm = new _Z(2n, 1n);
+  function phaseResult(value, power, zeta = false) {
+    const {a, b, c, d} = value;
+    const rotated = zeta && value.mul(zetaNumerator).amplitude(zetaNorm, power);
+    power -= 2 * value.exponent;
+    let whole = a*a + b*b + c*c + d*d;
+    let root = a*b + b*c + c*d - d*a;
+    let exponent = power;
+    const reduced = whole | absInt(root);
+    if (reduced) {
+      const shift = indexOfBit(reduced & -reduced);
+      whole >>= BigInt(shift);
+      root >>= BigInt(shift);
+      exponent -= shift;
+    } else exponent = 0;
+    const shift = Math.floor(power / 2) + 1;
+    const component = (x, y) => (power & 1) ? surdValue(y, x, shift) : surdValue(2n*x, y, shift);
+    let real = rotated ? rotated.real : component(a, b - d);
+    let imag = rotated ? rotated.imag : component(c, b + d);
+    const score = surdValue(whole, root, exponent);
+    if ([score, real, imag].some(v => v instanceof Decimal)) {
+      real = Decimal.fromFloat(real);
+      imag = Decimal.fromFloat(imag);
+    }
+    return Object.freeze({real, imag, score, exact: Object.freeze({
+      coefficients: Object.freeze([a, b, c, d]), power, whole, root, exponent, zeta,
+    })});
+  }
+
+  function checkIterations(k) {
+    if (!Number.isSafeInteger(k) || k < 0) throw new RangeError("Expected a nonnegative integer Grover step count");
+  }
+
+  // Let t = 2-4p for the probability p of the ONE marked address.
+  // B_0=0, B_1=1, B_{k+1}=t B_k-B_{k-1}.  The marked multiplier
+  // is B_{k+1}+B_k and the unmarked multiplier is B_{k+1}-B_k.
+  // Fast doubling computes both in the original coefficient ring.
+  // This also covers p=0, p=1 and negative (phase-reversing) gains.
+  function groverGain(t, one, minus, k, marked) {
+    function pair(j) {
+      if (j === 1) return [one, t];
+      const [a, b] = pair(Math.floor(j / 2));
+      const even = a.mul(b.add(b).add(minus.mul(t).mul(a)));
+      const odd = b.mul(b).add(minus.mul(a).mul(a));
+      return j % 2 ? [odd, t.mul(odd).add(minus.mul(even))] : [even, odd];
+    }
+    const [a, b] = pair(k);
+    return b.add(marked ? a : minus.mul(a));
+  }
+
+  function groverOutput(z, target, marked, k) {
+    checkIterations(k);
+    if (!k) return z;
+    if (z.exact && target.exact) {
+      const {coefficients, power, zeta} = z.exact;
+      const {whole, root, exponent} = target.exact;
+      // √2 = ω - ω³. Retain the sign and complex phase, including ζ.
+      const p4 = new Cyclotomic(whole, root, 0n, -root, 2 - exponent);
+      const gain = groverGain(TWO.sub(p4), UNIT, UNIT.turn(4), k, marked);
+      return phaseResult(new Cyclotomic(...coefficients).mul(gain), power, zeta);
+    }
+    const p = probability(target);
+    if (p instanceof Decimal || z.real instanceof Decimal) {
+      const t = new Decimal(2n).add(new Decimal(-4n).mul(Decimal.fromFloat(p)));
+      const gain = groverGain(t, new Decimal(1n), new Decimal(-1n), k, marked);
+      return complex(Decimal.fromFloat(z.real).mul(gain), Decimal.fromFloat(z.imag).mul(gain));
+    }
+    let gain = (marked ? 3 : 1) - 4*p;
+    if (k > 1) {
+      // Evaluate around the nearer endpoint to avoid dividing by zero.
+      const s = Math.sqrt(Math.min(1, Math.max(0, marked ? p : 1 - p)));
+      gain = s ? Math.sin((2*k + 1)*Math.asin(s)) / s : 2*k + 1;
+      if (!marked && k % 2) gain = -gain;
+    }
+    return complex(gain*z.real, gain*z.imag);
+  }
+
+  function groverStep(z, iterations = 1) {
+    return groverOutput(z, z, true, iterations);
+  }
+
+  function groverExpression(address, iterations = 1) {
+    checkIterations(iterations);
+    const a = `A(${address})`;
+    if (!iterations) return `G₀(${address}) = ${a}`;
+    if (iterations === 1) return `G(${address}) = (3 - 4 |${a}|²) ${a}`;
+    return `G_${iterations}(${address}) = R_${iterations} ${a},  p = |${a}|²\n` +
+      "R_0 = 1,  R_1 = 3 - 4p,  R_(j+1) = (2 - 4p) R_j - R_(j-1)";
+  }
+
+  // Emit a logical gate on q in flat OpenQASM 3, preserving global phase.
+  function qasmGate([op, qs, angle], inverse = false) {
+    if (op === "barrier" || op === "id") return [];
+    if (inverse) {
+      op = adjoint[op] ?? op;
+      if (angle !== null) angle = inverseAngle(angle);
+    }
+    const args = qs.map(j => `q[${j}]`).join(", "), t = `q[${qs.at(-1)}]`;
+    if (op === "rzz") return [`cx ${args};`, `rz(${angle}) ${t};`, `cx ${args};`];
+    if (op === "ccz") return [`h ${t};`, `ccx ${args};`, `h ${t};`];
+    if (op === "sxdg") return [`sx ${t};`, `x ${t};`];
+    if (op === "cu1") op = "cp";
+    if (op === "u1") op = "p";
+    return [op + (angle === null ? "" : "(" + angle + ")") + " " + args + ";"];
+  }
+
+  // Materialize one amplified circuit for an independent run. The exported
+  // circuit starts at zero, including the clean scratch for both reflections.
+  function groverQasm(source, address, start = 0n, iterations = 1) {
+    const [n, gates] = _parse(source);
+    checkIterations(iterations);
+    address = checkedAddress(n, address);
+    start = checkedAddress(n, start);
+    const q = j => "q[" + j + "]", tmp = j => "aux[" + j + "]";
+    const lines = ["OPENQASM 3.0;", 'include "stdgates.inc";', "",
+      "// " + (iterations === 1 ? "One Grover step" : iterations + " Grover steps") +
+        " marking " + address + ". Run from zero.",
+      "qubit[" + n + "] q;"];
+    if (iterations && n > 3) lines.push("qubit[" + (n - 3) + "] aux;");
+    lines.push("bit[" + n + "] c;");
+    function reflect(x) {
+      const invert = [], tree = [];
+      for (let j = 0; j < n; ++j) if (!(bit(j) & x)) invert.push("x " + q(j) + ";");
+      for (let j = 0; j < n - 3; ++j) {
+        tree.push("ccx " + (j ? tmp(j - 1) : q(0)) + ", " + q(j + 1) + ", " + tmp(j) + ";");
+      }
+      lines.push(...invert, ...tree);
+      if (n === 1) lines.push("z q[0];");
+      else if (n === 2) lines.push("cz q[0], q[1];");
+      else {
+        const t = q(n-1), a = n > 3 ? tmp(n-4) : q(0);
+        lines.push("h " + t + ";", "ccx " + a + ", " + q(n-2) + ", " + t + ";", "h " + t + ";");
+      }
+      lines.push(...tree.reverse(), ...invert.reverse());
+    }
+    lines.push("", "// Prepare U|s>");
+    for (const u of _bits(start)) lines.push("x " + q(indexOfBit(u)) + ";");
+    for (const gate of gates) lines.push(...qasmGate(gate));
+    const preparation = lines.join("\n") + "\n";
+    lines.length = 0;
+    lines.push("", "// Mark the selected address");
+    reflect(address);
+    lines.push("", "// Apply U dagger");
+    for (let i = gates.length - 1; i >= 0; --i) lines.push(...qasmGate(gates[i], true));
+    lines.push("", "// Reflect about |s>, including the overall minus sign");
+    reflect(start);
+    lines.push("x q[0];", "z q[0];", "x q[0];", "z q[0];", "", "// Apply U");
+    for (const gate of gates) lines.push(...qasmGate(gate));
+    return preparation + (lines.join("\n") + "\n").repeat(iterations) + "c = measure q;\n";
+  }
+
+  // Recognize a clean amplified circuit from the actual gates, even with
+  // all export comments removed. The CCX ladders and their reversals,
+  // the basis preparations, U dagger, the global minus and every copy
+  // of U must match. On any discrepancy use ordinary circuit evaluation.
+  function matchAmplification(width, gates) {
+    const n = width <= 3 ? width : (width + 3) / 2;
+    if (!Number.isInteger(n) || !gates.some(([op]) => op === "z")) return null;
+    const ops = gates.filter(([op]) => op !== "barrier" && op !== "id");
+    const key = ([name, qs, theta]) => name + ":" + qs.join(",") + (theta ? "/" + theta.replace(/^\+/, "") : "");
+    const keys = ops.map(key);
+    const matches = (i, pattern) => i >= 0 && pattern.every((g, j) => keys[i+j] === g);
+    const minus = ["x:0", "z:0", "x:0", "z:0"];
+    if (!keys.some((g, i) => g === "x:0" && matches(i, minus))) return null;
+    const ladder = [];
+    for (let j = 0; j < n - 3; ++j) ladder.push(`ccx:${j ? n+j-1 : 0},${j+1},${n+j}`);
+    const h = "h:" + (n-1);
+    const core = n === 1 ? ["z:0"] : n === 2 ? ["cz:0,1"] :
+      [...ladder, h, `ccx:${n > 3 ? 2*n-4 : 0},${n-2},${n-1}`, h, ...ladder.reverse()];
+    const len = core.length, full = bit(n)-1n;
+    function reflected(i, count) {
+      let word = full, last = -1;
+      for (let j = 0; j < count; ++j) {
+        const at = i-count+j, q = ops[at]?.[1][0];
+        if (!(q > last && q < n) || keys[at] !== "x:" + q || keys[at] !== keys[i+len+count-1-j]) return null;
+        last = q;
+        word ^= bit(q);
+      }
+      return word;
+    }
+    // The exporter writes SX† as SX X. Normalise consecutive powers
+    // of SX before comparing the emitted inverse to the reversed U.
+    function canonical(list, inverse) {
+      const powers = ["", "sx", "x", "sxdg"], out = [];
+      for (const [op, qs, theta] of list) {
+        const r = powers.indexOf(op);
+        if (r > 0) {
+          const q = ":" + qs[0], prev = powers.findIndex(p => p + q === out.at(-1));
+          if (prev > 0) out.pop();
+          const power = (Math.max(0, prev) + (inverse ? -r : r)) & 3;
+          if (power) out.push(powers[power] + q);
+        } else {
+          const arg = inverse && theta ? inverseAngle(theta) : theta;
+          out.push(key([inverse ? adjoint[op] ?? op : op, qs, arg]));
+        }
+      }
+      return out.join(" ");
+    }
+    const cores = [];
+    for (let i = 0; i < keys.length; ++i) {
+      if (matches(i, core)) {
+        cores.push(i);
+        i += len - 1;
+        if (n > 3 && cores.length === 2) break;
+      }
+    }
+    for (const b of cores) {
+      for (let r = 0; r <= n; ++r) {
+        if (!matches(b+len+r, minus)) continue;
+        const start = reflected(b, r);
+        if (start === null || !matches(0, Array.from(_bits(start), u => "x:" + indexOfBit(u)))) continue;
+        const prep = n-r, end = b+len+r+minus.length, period = end-prep;
+        if (period <= 0) continue;
+        // U is the suffix after the last complete iteration.
+        const iterations = Math.floor((ops.length - prep) / period);
+        const left = ops.length - iterations*period;
+        if (!iterations || left < prep) continue;
+        const a = cores.find(i => i >= left && i <= left+n && i+len <= b-r);
+        if (a === undefined) continue;
+        const marked = reflected(a, a-left);
+        if (marked === null || a+len+(a-left) > b-r) continue;
+        const forward = ops.slice(prep, left);
+        if (forward.some(([, qs]) => qs.some(q => q >= n))) continue;
+        const inverse = ops.slice(a+len+(a-left), b-r);
+        if (canonical(forward.slice().reverse(), true) !== canonical(inverse, false)) continue;
+        // From the second U onwards the whole sequence is periodic.
+        if (keys.slice(end).some((g, i) => g !== keys[prep+i])) continue;
+        return {n, gates: forward, start, marked, iterations};
+      }
+    }
+    return null;
+  }
+
+  // Collapse U (O_y U† R_s U)^k to the preparation and two scalar
+  // multipliers. Only the target equation is shared across output rows.
+  function amplificationReader(poly, {n, gates, start, marked, iterations}, options) {
+    const base = compileGates(n, gates, start).poly;
+    const {evaluate, project} = prepareReader(base, options);
+    const summary = Object.freeze({...evaluate.summary, method: "amplification",
+      data: n, ancillas: poly.n - n, hidden: poly.hidden, baseHidden: base.hidden, marked, iterations});
+    let target;
+    function contract(address) {
+      if (address >= bit(n)) {
+        return scalarEquation(address, NIL, [], {...summary, power: 0, zeta: false, weighted: false}, _ONE, "", {});
+      }
+      target ??= evaluate.contract(marked);
+      const hit = address === marked;
+      const row = hit ? target : evaluate.contract(address);
+      const both = !hit && !target.summary.closed;
+      const stats = Object.freeze({...summary, closed: target.summary.closed && row.summary.closed,
+        signs: row.summary.signs + (both ? target.summary.signs : 0),
+        functions: row.summary.functions + (both ? target.summary.functions : 0),
+        width: Math.max(target.summary.width, row.summary.width)});
+      let solution;
+      function combine(t, z) {
+        return solution ??= groverOutput(z, t, hit, iterations);
+      }
+      function oneShot() {
+        if (solution) return solution;
+        const z = row.oneShot();
+        if (!z || (z.exact && !z.exact.whole)) return z;
+        const t = target.oneShot();
+        return t ? combine(t, z) : null;
+      }
+      function solve() { return oneShot() ?? combine(target.solve(), row.solve()); }
+      async function solveAsync(run) {
+        return oneShot() ?? combine(await target.solveAsync(run), await row.solveAsync(run));
+      }
+      function workEstimate() {
+        return (target.oneShot() ? 0n : target.workEstimate()) + (hit || row.oneShot() ? 0n : row.workEstimate());
+      }
+      function toString() {
+        // Scope each copy of F and W to its own definition of B.
+        const term = e => "Definition of B(" + e.address + ") with local symbols\n" +
+          e.toString().replace(/^A\(/, "B(");
+        const factor = hit ? "3" : "1";
+        const first = iterations === 1 ? `(${factor} - 4p)` : "R_" + iterations;
+        const out = [`A(${address}) = ${first} * B(${address})`, `p = |B(${marked})|²`];
+        if (iterations > 1) out.push(`R_0 = 1, R_1 = ${factor} - 4p, R_(j+1) = (2 - 4p) R_j - R_(j-1)`);
+        out.push("", term(target));
+        if (!hit) out.push("", term(row));
+        return out.join("\n");
+      }
+      function grover(k = 1) {
+        const z = oneShot();
+        return {expression: groverExpression(address, k), amplitude: z ? groverStep(z, k) : null};
+      }
+      return Object.freeze({address, summary: stats, oneShot, solve, solveAsync, workEstimate, grover, toString});
+    }
+    const read = x => contract(x).solve();
+    read.summary = summary;
+    read.contract = contract;
+    read.support = k => unique([marked, ...project(k)]).slice(0, k);
+    return read;
+  }
+
+  // Reduced ordered Boolean decision diagram. An interned node represents
+  // a Boolean function on every data word. Equality proves that a workspace
+  // bit was restored even when the oracle used many reversible gates.
+  function oracleDiagram(data, limit) {
+    const nodes = [{level: -1, count: 0n}, {level: -1, count: 1n}];
+    const unique = new Map(), cache = new Map();
+    function count(id, width = data.length) {
+      const u = nodes[id];
+      return u.count << BigInt(width - u.level - 1);
+    }
+    function node(level, lo, hi) {
+      if (lo === hi) return lo;
+      const key = level + "," + lo + "," + hi;
+      if (unique.has(key)) return unique.get(key);
+      if (nodes.length >= 100000) throw limit;
+      const id = nodes.length;
+      nodes.push({level, lo, hi, count: count(lo, level) + count(hi, level)});
+      unique.set(key, id);
+      return id;
+    }
+    function combine(x, y, xor) {
+      if (x > y) [x, y] = [y, x];
+      if (!x) return xor ? y : 0;
+      if (x === y) return xor ? 0 : x;
+      if (!xor && x === 1) return y;
+      const key = (x * 100000 + y) * 2 + Number(xor);
+      if (cache.has(key)) return cache.get(key);
+      const a = nodes[x], b = nodes[y], level = Math.max(a.level, b.level);
+      const branch = name => combine(a.level === level ? a[name] : x,
+        b.level === level ? b[name] : y, xor);
+      const result = node(level, branch("lo"), branch("hi"));
+      if (cache.size >= 400000) throw limit;
+      cache.set(key, result);
+      return result;
+    }
+    function test(id, x) {
+      while (id > 1) {
+        const u = nodes[id];
+        id = x & bit(data[u.level]) ? u.hi : u.lo;
+      }
+      return id;
+    }
+    function words(id, fixed, k) {
+      const result = [];
+      function visit(i, p, x) {
+        if (!p || result.length >= k) return;
+        if (i < 0) { result.push(x); return; }
+        const u = nodes[p];
+        visit(i - 1, i === u.level ? u.lo : p, x);
+        visit(i - 1, i === u.level ? u.hi : p, x | bit(data[i]));
+      }
+      visit(data.length - 1, id, fixed);
+      return result;
+    }
+    return {count, words, test, variable: i => node(i, 0, 1),
+      xor: (x, y) => combine(x, y, true), and: (x, y) => combine(x, y, false)};
+  }
+
+  // A diffusion layer may be written H0 X0 H1 X1 ... (and X0 H0 X1 H1
+  // on the way out). Commute only disjoint pairs, on a private gate list.
+  function groupReflectionLayers(ops) {
+    for (let i = 0; i + 3 < ops.length; ++i) {
+      const a = ops[i][0], b = ops[i + 1][0];
+      if (!(a === "h" && b === "x" || a === "x" && b === "h")) continue;
+      const seen = new Set(), second = [];
+      let j = i;
+      while (ops[j]?.[0] === a && ops[j + 1]?.[0] === b) {
+        const q = ops[j][1][0];
+        if (q !== ops[j + 1][1][0] || seen.has(q)) break;
+        seen.add(q);
+        ops[i + second.length] = ops[j];
+        second.push(ops[j + 1]);
+        j += 2;
+      }
+      if (second.length < 2) continue;
+      for (let k = 0; k < second.length; ++k) ops[i + second.length + k] = second[k];
+      i = j - 1;
+    }
+  }
+
+  // Verify H(data) [ O H(data) R_0 H(data) ]^k before CCX decomposition.
+  // Both O and R_0 must restore all workspace and preserve any kickback state.
+  function groverReader(poly, gates, start) {
+    const ops = gates.filter(([op]) => op !== "barrier" && op !== "id");
+    if (ops[0]?.[0] !== "h" || ops.at(-1)?.[0] !== "h") return null;
+    groupReflectionLayers(ops);
+    let size = 0;
+    while (ops.at(-1 - size)?.[0] === "h") ++size;
+    const limit = {};
+    function recognize(n) {
+      if (n < 1 || n > 1024 || ops.length < 3*n + 2) return null;
+      const data = ops.slice(-n).map(([, [q]]) => q).sort((a, b) => a - b);
+      const mask = data.reduce((s, q) => s | bit(q), 0n);
+      if (bitCount(mask) !== n || (mask & start)) return null;
+      let pos = 0;
+      function layer() {
+        let rest = mask;
+        for (let j = 0; j < n; ++j) {
+          const gate = ops[pos + j];
+          if (gate?.[0] !== "h") return false;
+          rest ^= bit(gate[1][0]);
+        }
+        if (rest) return false;
+        pos += n;
+        return true;
+      }
+      if (!layer()) return null;
+      // X H prepares |−⟩ from |0⟩. Every controlled X on this target
+      // contributes a sign and leaves it separable. A local X H ... H X
+      // gadget must still be handled by block(), so verify all later uses.
+      let kickback, flag = 0n;
+      if (ops[pos]?.[0] === "x" && ops[pos + 1]?.[0] === "h") {
+        const q = ops[pos][1][0];
+        if (ops[pos + 1][1][0] === q && !(bit(q) & (mask | start)) &&
+            ops.slice(pos + 2).every(([op, qs]) => !qs.includes(q) ||
+              (qs.at(-1) === q && ["x", "cx", "ccx"].includes(op)))) {
+          kickback = q;
+          flag = bit(q);
+          pos += 2;
+        }
+      }
+      const bdd = oracleDiagram(data, limit), {and, xor} = bdd;
+      const initial = Array.from({length: poly.n}, (_, i) => Number(Boolean(start & bit(i))));
+      let zero = 1;
+      for (const [j, q] of data.entries()) {
+        initial[q] = bdd.variable(j);
+        zero = and(zero, xor(1, initial[q]));
+      }
+      let global = 0;
+      function block() {
+        const wire = initial.slice(), phase = [0, 0, 0], hadamard = new Set();
+        // Add a conditional multiple of π/4 to three Boolean bit planes.
+        function turn(control, k) {
+          for (let i = 0; i < 3; ++i) if (k & (1 << i)) {
+            let carry = control;
+            for (let j = i; j < 3 && carry; ++j) {
+              const a = phase[j];
+              phase[j] = xor(a, carry);
+              carry = and(a, carry);
+            }
+          }
+        }
+        const from = pos;
+        while (pos < ops.length) {
+          const [op, qs, angle] = ops[pos];
+          const t = qs.at(-1), a = wire[t];
+          if (op === "h") {
+            if (!hadamard.size && layer()) {
+              if (pos - n === from || wire.some((w, q) => w !== initial[q])) return null;
+              if (phase[0] > 1 || phase[1] > 1) return null;
+              global += 2 * phase[0] + 4 * phase[1];
+              return phase[2];
+            }
+            if (!hadamard.delete(t)) hadamard.add(t);
+          } else {
+            if (qs.slice(0, -1).some(q => hadamard.has(q))) return null;
+            const control = qs.slice(0, -1).reduce((p, q) => and(p, wire[q]), 1);
+            if (op === "x" || op === "cx" || op === "ccx") {
+              if (t === kickback) turn(control, 4);
+              else if (hadamard.has(t)) turn(and(control, a), 4);
+              else wire[t] = xor(a, control);
+            } else if (hadamard.has(t)) return null;
+            else if (op === "z" || op === "cz" || op === "ccz") turn(and(control, a), 4);
+            else if (op === "swap" || op === "cswap") {
+              const q = qs.at(-2);
+              const change = and(op === "swap" ? 1 : wire[qs[0]], xor(wire[q], a));
+              wire[q] = xor(wire[q], change);
+              wire[t] = xor(a, change);
+            } else if (Object.hasOwn(_PHASES, op) || ["p","u1","cp","cu1","rz","rzz"].includes(op)) {
+              const info = {};
+              _rotation(_PHASES[op] ?? angle, info);
+              if (info.turns === undefined) return null;
+              if (op === "rz" || op === "rzz") global -= info.turns;
+              turn(op === "rzz" ? xor(control, a) : and(control, a), info.turns);
+            } else return null;
+          }
+          ++pos;
+        }
+        return null;
+      }
+      let oracle = null, iterations = 0;
+      while (pos < ops.length) {
+        const phase = block();
+        if (phase === null) return null;
+        if (oracle === null) oracle = phase;
+        if (phase !== oracle) {
+          if (phase !== xor(oracle, 1)) return null;
+          global += 8;
+        }
+        const reflection = block();
+        // H (I - 2|0><0|) H is the negative of conventional diffusion.
+        if (reflection === zero) global += 8;
+        else if (reflection !== xor(zero, 1)) return null;
+        ++iterations;
+      }
+      if (!iterations) return null;
+      const N = bit(n), M = bdd.count(oracle);
+      // Raise the integer numerator of D O to k in log(k) products.
+      const multiply = ([a,b,c,d], [e,f,g,h]) =>
+        [a*e+b*g, a*f+b*h, c*e+d*g, c*f+d*h];
+      let matrix = [N-2n*M, -2n*M, 2n*(N-M), N-2n*M], row = [1n,0n,0n,1n];
+      for (let k = iterations; k; k = Math.floor(k/2)) {
+        if (k % 2) row = multiply(row, matrix);
+        if (k > 1) matrix = multiply(matrix, matrix);
+      }
+      let nums = [row[0] + row[1], row[2] + row[3]];
+      const both = absInt(nums[0]) | absInt(nums[1]);
+      const shift = indexOfBit(both & -both);
+      nums = nums.map(v => v >> BigInt(shift));
+      const extra = flag ? 1 : 0;
+      const power = (2*iterations + 1)*n - 2*shift + extra, zeta = Boolean(global & 1);
+      const summary = Object.freeze({method: "grover", closed: true, hidden: poly.hidden, remaining: 0,
+        data: n, ancillas: poly.n - n - extra, kickback, marked: M, iterations, global: global & 15, power, zeta, weighted: false});
+      const coeffs = nums.map(v => new Cyclotomic(v, 0n, 0n, 0n).turn(global >> 1));
+      if (flag) coeffs.push(...coeffs.map(z => z.turn(4)));
+      const which = x => (x & ~(mask | flag)) !== start ? -1 : bdd.test(oracle, x) + (x & flag ? 2 : 0);
+      const values = coeffs.map(z => phaseResult(z, power, zeta)), outside = phaseResult(NIL, 0);
+      const read = x => values[which(x)] ?? outside;
+      read.score = x => read(x).score;
+      read.summary = summary;
+      read.contract = x => scalarEquation(x, coeffs[which(x)] ?? NIL, [], summary, _ONE, "", {});
+      const complement = xor(oracle, 1);
+      function words(id, k) {
+        const xs = bdd.words(id, start, k);
+        return flag ? xs.concat(xs.map(x => x | flag)).sort(compare).slice(0, k) : xs;
+      }
+      read.support = k => {
+        const diff = compare(absInt(nums[1]), absInt(nums[0]));
+        if (!diff) return words(1, k);
+        const high = diff > 0 ? oracle : complement;
+        const low = diff > 0 ? complement : oracle;
+        const list = words(high, k);
+        return list.concat(words(low, k - list.length));
+      };
+      return read;
+    }
+    // Allow an adjacent H on the target of the final phase gadget.
+    try { return recognize(size) || recognize(size - 1); }
+    catch (e) { if (e === limit) return null; throw e; }
+  }
+
+  function connectedMasks(masks) {
+    const groups = [];
+    for (let mask of masks) {
+      if (!mask) continue;
+      for (let i = groups.length - 1; i >= 0; --i) {
+        if (mask & groups[i]) {
+          mask |= groups[i];
+          groups.splice(i, 1);
+        }
+      }
+      groups.push(mask);
+    }
+    return groups;
+  }
+
+  // Pinning can hide output constraints, including nonlinear ones from
+  // Toffolis. In the unpinned equation, independent sign sums multiply.
+  // A vanishing local sum proves a zero even if other sums are unresolved.
+  function outputCheck(n, program) {
+    const hidden = _scope(program.bits);
+    const scopes = program.instructions.map(([op, m, a]) => op === "cz" ? m | a : m);
+    const groups = connectedMasks(scopes.map(m => m & hidden));
+    const tests = program.checks.map(m => [m >> 1n, x => !parity(m & ((x << 1n) | 1n))]);
+    for (const group of groups.sort((a, b) => bitCount(a) - bitCount(b))) {
+      if (bitCount(group) > 24) break;
+      const outputs = (_scope(scopes.filter(m => m & group)) & ~hidden) >> 1n;
+      if (!outputs) continue;
+      const instructions = program.instructions.filter((_, i) => scopes[i] & group);
+      const local = {bits: Array.from(_bits(group)), instructions, checks: []};
+      const cache = new Map();
+      tests.push([outputs, x => {
+        const key = x & outputs;
+        if (!cache.has(key)) {
+          const state = new PhaseSum({});
+          cache.set(key, state.load(local, specializeSigns(n, key)) && state.reduce(null).nonzero());
+        }
+        return cache.get(key);
+      }]);
+    }
+    if (!tests.length) return null;
+    function allows(x, count = tests.length) {
+      for (let i = 0; i < count; ++i) if (!tests[i][1](x)) return false;
+      return true;
+    }
+    // Try small changes to the affected outputs, preferring bits the
+    // projection left free. Never use this search for explicit queries.
+    function repair(x, free) {
+      let probes = 128;
+      for (let i = 0; i < tests.length; ++i) {
+        const [mask, pass] = tests[i];
+        if (pass(x)) continue;
+        const bits = [..._bits(mask & free), ..._bits(mask & ~free)];
+        let found = false;
+        for (let a = -1; a < bits.length && !found; ++a) {
+          for (let b = a + 1; b < bits.length; ++b) {
+            if (!probes--) return null;
+            const y = x ^ (bits[a] ?? 0n) ^ bits[b];
+            if (allows(y, i + 1)) {
+              x = y;
+              found = true;
+              break;
+            }
+          }
+        }
+        if (!found) return null;
+      }
+      return x;
+    }
+    return (words, free, pool, k) => {
+      const kept = new Set(words.filter(x => allows(x)));
+      if (kept.size === words.length) return words;
+      // Several repairs may lead to the same word. Work down the ranked
+      // pool until we have enough distinct addresses or exhaust the budget.
+      const seeds = unique([...words, ...pool.slice(0, 4 * k).map(row => row[2])]);
+      for (const x of seeds) {
+        if (kept.size >= k) break;
+        if (kept.has(x)) continue;
+        const y = repair(x, free);
+        if (y !== null) kept.add(y);
+      }
+      return unique([...kept, ...words]).slice(0, k);
+    };
+  }
+
+  // Lower every kind of Walsh factor once. The equations use signed masks,
+  // including controlled rotations and inverted coordinates. No gate replay.
+  function phaseProgram(poly, coefficients, options, reductionStats, cut) {
+    const instructions = [], deltas = [];
+    const scales = [];
+    let multiplier = UNIT, global = 0, extraPow2 = 0, extraRoots = 0;
+    function turn(mask, k) { if (k) instructions.push(["phase", mask, k]); }
+    function cz(a, b) { instructions.push(["cz", a, b]); }
+    function weight(mask, a, b) {
+      const k = relativeTurn(a, b);
+      if (k !== -1) {
+        multiplier = multiplier.mul(a);
+        turn(mask, k);
+      } else if (!a.nonzero() || !b.nonzero()) {
+        const invert = !a.nonzero();
+        multiplier = multiplier.mul(invert ? b : a);
+        deltas.push(mask ^ BigInt(invert));
+      } else {
+        instructions.push(["weight", mask, a, b]);
+      }
+    }
+
+    // In a rotation by kπ/4 both transition weights share exp(-ikπ/8).
+    // The remaining pair is [1+ω^k, 1-ω^k] (multiply the second by i
+    // for RY). Even k gives a projector or a single Clifford phase.
+    function rotation(factor, k) {
+      const first = factor[0][0], mask = factor[1][1];
+      if (isPhase(first)) {
+        turn(mask, k & 7);
+        ++extraPow2;
+        return;
+      }
+      global -= k;
+      if (first.startsWith("cos((") && factor.length === 2) {
+        turn(mask ^ 1n, k & 7);
+        return;
+      }
+      const ry = factor.length === 4;
+      if (ry) cz(factor[2][1], mask);
+      if (k & 1) {
+        const phase = UNIT.turn(k);
+        weight(mask, UNIT.add(phase), UNIT.sub(phase).turn(ry ? 2 : 0));
+      } else if (k & 2) {
+        const s = k & 4 ? -1 : 1;
+        global += 2 * s;
+        turn(mask, ((ry ? 2 : 0) - 2 * s) & 7);
+        ++extraRoots;
+      } else {
+        deltas.push(mask ^ BigInt((k >> 2) & 1));
+        if (ry && (k & 4)) global += 4;
+        ++extraPow2;
+      }
+    }
+
+    for (const factor of poly.factors) {
+      const first = factor[0][0];
+      const info = {};
+      const [coeffs, norm] = _coefficients(factor, info);
+      coefficients.push(coeffs);
+      if (factor.length === 1) {
+        if (first === "i") global += 4;
+        turn(factor[0][1], 4);
+      } else if (factor.length === 2 && first === "1" && factor[1][0] === "1") {
+        deltas.push(factor[1][1]);
+        ++extraPow2;
+      } else if (_cz_masks(factor)) {
+        cz(factor[1][1], factor[2][1]);
+        ++extraPow2;
+      } else if (first === "1" && factor.length === 2 && factor[1][0] === "i") {
+        // SX or SX†: (1 + i χ)/2 = ω i^(-b) / √2.
+        global += 2;
+        turn(factor[1][1], 6);
+        ++extraRoots;
+      } else if (first === "1" && factor.length === 4 && factor[2][0] === "i") {
+        turn(factor[1][1], 2);
+        cz(factor[1][1], factor[2][1]);
+        ++extraPow2;
+      } else if (info.turns !== undefined) {
+        rotation(factor, info.turns);
+      } else {
+        scales.push(norm);
+        if (factor.length === 2) {
+          // c0+c1*(-1)^x: the two values at x=0,1. Covers SX, RX,
+          // RZ, RZZ, CRZ, P and all controlled phase decompositions.
+          weight(factor[1][1], Cyclotomic.fromZ(coeffs[0].add(coeffs[1])),
+                 Cyclotomic.fromZ(coeffs[0].sub(coeffs[1])));
+        } else if (factor.length === 4 && first.startsWith("cos((")) {
+          // RY: d = a XOR t. The factor is 2 (-1)^(a d) [p,q][d].
+          const d = factor[1][1], a = factor[2][1];
+          cz(a, d);
+          weight(d, Cyclotomic.fromZ(coeffs[0]), Cyclotomic.fromZ(coeffs[2]));
+          ++extraPow2;
+        } else {
+          throw new Error(`Unrecognized Walsh factor ${poly.format_factor(factor)}`);
+        }
+      }
+    }
+    const weighted = scales.length !== 0;
+    if (weighted && (global & 1)) {
+      multiplier = multiplier.mul(zetaNumerator);
+      scales.push(zetaNorm);
+    }
+    const zeta = !weighted && Boolean(global & 1);
+    const denom = weighted ? _multiply_scales(scales) : _ONE;
+    const normalization = weighted ? formatNormalization(scales) : "";
+    const program = reducePhaseProgram(poly, instructions, deltas);
+    const power = poly.power - 2 * (extraPow2 + program.twos) - extraRoots - program.roots;
+    const hiddenBits = program.bits;
+    const memo = {onContraction: options.onContraction, maxEntries: options.maxEntries ?? 65536,
+      memoryBytes: options.memoryBytes ?? 128 * 1024 * 1024, kernel: options.kernel, integer: !weighted || options.integer === true};
+    if (cut) {
+      // Both signs share this normalization. Keep their numerators in the
+      // integer ring through interference, including exact cancellations.
+      memo.numeratorOnly = true;
+      cut.normalize = z => weighted ? z.amplitude(denom, power) : phaseResult(z, power, zeta);
+    }
+    if (!Number.isSafeInteger(memo.maxEntries) || memo.maxEntries < 1) {
+      throw new RangeError("Expected a positive integer scalar cache size");
+    }
+    if (!Number.isSafeInteger(memo.memoryBytes) || memo.memoryBytes < 1) {
+      throw new RangeError("Expected a positive integer workspace size in bytes");
+    }
+    const closed = !weighted && hiddenBits.length === 0 && !program.instructions.some(([op]) => op === "weight");
+    const hiddenMask = _scope(hiddenBits);
+    const odd = program.instructions.filter(([op, , c]) => op === "phase" && (c & 1))
+      .map(([, m]) => m & hiddenMask);
+    const {rank, diagonalRank, odd: oddCount} = phaseSignature(odd);
+    const summary = Object.freeze({
+      method: closed ? "gauss" : "phase", rank, diagonalRank, odd: oddCount,
+      planes: program.planes, constraints: program.constraints,
+      hidden: poly.hidden, pivots: program.pivots, remaining: hiddenBits.length,
+      twos: program.twos + extraPow2, roots: program.roots + extraRoots, power, zeta,
+      checks: program.checks.length, weighted, closed, ...reductionStats,
+    });
+    const zero = phaseResult(NIL, 0);
+    if (closed) {
+      // No hidden sum remains. A score needs only the output checks.
+      const accepted = x => program.checks.every(m => !parity(m & ((x << 1n) | 1n)));
+      const phases = [];
+      function lookup(k) { return phases[k] ??= phaseResult(UNIT.turn(k), power, zeta); }
+      function phaseAt(x) {
+        if (!accepted(x)) return -1;
+        const word = (x << 1n) | 1n;
+        let k = global >> 1;
+        for (const [op, m, a] of program.instructions) {
+          if (parity(m & word)) k += op === "cz" ? 4 * parity(a & word) : a;
+        }
+        return k & 7;
+      }
+      function read(x) {
+        const k = phaseAt(x);
+        return k < 0 ? zero : lookup(k);
+      }
+      read.contract = x => {
+        const k = phaseAt(x);
+        return scalarEquation(x, k < 0 ? NIL : UNIT.turn(k), [], summary, denom, normalization, memo);
+      };
+      read.score = x => accepted(x) ? lookup(0).score : 0;
+      read.support = k => supportedWords(poly.n, program.checks, k);
+      read.summary = summary;
+      return read;
+    }
+
+    function contract(x) {
+      // Bind every output before reducing the polynomial. Build the
+      // scalar expression now, leaving its evaluation to solve().
+      const specialize = specializeSigns(poly.n, x);
+      const state = new PhaseSum(memo);
+      const components = [];
+      const value = state.load(program, specialize) ? state.reduce(components) : NIL;
+      const scale = multiplier.mul(value).turn(global >> 1);
+      return scalarEquation(x, scale, components, {...summary, ...state.stats}, denom, normalization, memo);
+    }
+    const amplitude = x => contract(x).solve();
+    amplitude.contract = contract;
+    amplitude.outputCheck = () => outputCheck(poly.n, program);
+    amplitude.summary = summary;
+    return amplitude;
+  }
+
+  // A large phase sum can have thousands of different monomials referring
+  // to the same few parities. Work in the span of these parities. The two
+  // identities here are exact over Z8, so the rewrite needs no trig:
+  //  2 xy  = x + y - (x XOR y)
+  //  4 xyz = x + y + z - (x XOR y) - (y XOR z) - (x XOR z) + (x XOR y XOR z)
+  function parityWeights(p, w) {
+    const turns = new Map();
+    function add(m, t) { turns.set(m, ((turns.get(m) || 0) + t) & 7); }
+    for (const [m, k] of p) {
+      const x = m & -m, rest = x ^ m;
+      if (!rest) { add(x, k); continue; }
+      const y = rest & -rest, z = rest ^ y;
+      if (!z) {
+        add(x, k / 2); add(y, k / 2); add(m, -k / 2);
+      } else {
+        add(x, 1); add(y, 1); add(z, 1); add(m, 1);
+        add(x | y, -1); add(y | z, -1); add(x | z, -1);
+      }
+    }
+    const result = new Map(w);
+    for (const [m, k] of turns) {
+      if (!k) continue;
+      const [a, b] = result.get(m) || [UNIT, UNIT];
+      result.set(m, [a, b.turn(k)]);
+    }
+    return result;
+  }
+
+  // Elementary GF(2) row operations just rename the signs being summed.
+  // Reducing a run of nested XORs to successive differences often makes
+  // each sign local to only a few weights, even for long CX chains.
+  function compactParities(masks) {
+    const incidence = new Map();
+    for (let i = 0; i < masks.length; ++i) {
+      const column = bit(i);
+      for (const b of _bits(masks[i])) incidence.set(b, (incidence.get(b) || 0n) | column);
+    }
+    const rows = Array.from(incidence.keys()).sort(compare).map(b => ({v: incidence.get(b)}));
+    for (const r of rows) r.n = bitCount(r.v);
+    for (const r of rows.slice().sort((a, b) => b.n - a.n)) {
+      if (r.n < 3) continue;
+      let partner = null, size = r.n;
+      for (const s of rows) {
+        if (r === s || s.n >= 2 * r.n || !(r.v & s.v)) continue;
+        const n = bitCount(r.v ^ s.v);
+        if (n < size || (n === size && partner && s.n > partner.n)) { size = n; partner = s; }
+      }
+      if (partner) { r.v ^= partner.v; r.n = size; }
+    }
+    const basis = linearBasis(rows.map(r => r.v));
+    const terms = Array(masks.length).fill(0n);
+    basis.forEach((vec, i) => {
+      for (const x of _bits(vec)) terms[indexOfBit(x)] |= bit(i);
+    });
+    return {terms, rank: basis.length};
+  }
+
+  function linearBasis(rows) {
+    const pivots = new Map(), basis = [];
+    for (const row of rows) {
+      for (let x = row; x;) {
+        const p = x & -x, old = pivots.get(p);
+        if (old) x ^= old;
+        else { pivots.set(p, x); basis.push(row); break; }
+      }
+    }
+    return basis;
+  }
+
+  function pop32(x) {
+    x -= (x >>> 1) & 0x55555555;
+    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+    return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+  }
+
+  // Deterministic tie breaking and order refinement. The random stream
+  // is used only to optimize work, never to sample or truncate a sum.
+  function orderRandom(s) {
+    return () => {
+      s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+      return (s >>> 0) / 4294967296;
+    };
+  }
+
+  // Price a sequence of Boolean substitutions by counting the sign bits
+  // remaining in each cofactor. Use packed adjacency for the inner loop.
+  function signOrder(terms, n, random, optimize) {
+    const words = (n + 31) >>> 5;
+    const graph = new Uint32Array(n * words), work = graph.slice();
+    const live = new Uint8Array(n);
+    for (const m of terms) {
+      const bits = Array.from(_bits(m), indexOfBit);
+      for (const i of bits) for (const j of bits) if (i !== j) graph[i * words + (j >>> 5)] |= 1 << j;
+    }
+    function orderCost(sequence, noise, limit) {
+      work.set(graph);
+      let cost = 0;
+      if (noise >= 0) live.fill(1);
+      for (let l = 0; l < n; ++l) {
+        if (noise >= 0) {
+          let least = Infinity;
+          for (let i = 0; i < n; ++i) {
+            if (!live[i]) continue;
+            let degree = 0;
+            for (let w = i * words; w < (i + 1) * words; ++w) degree += pop32(work[w]);
+            const weight = degree + random() * noise;
+            if (weight < least) { least = weight; sequence[l] = i; }
+            if (degree < 2) { sequence[l] = i; break; }
+          }
+          live[sequence[l]] = 0;
+        }
+        const j = sequence[l], row = j * words;
+        let degree = 0;
+        for (let w = 0; w < words; ++w) degree += pop32(work[row + w]);
+        cost += 2 ** Math.min(100, degree);
+        if (cost >= limit) break;
+        for (let w = 0; w < words; ++w) {
+          for (let neighbors = work[row + w]; neighbors; neighbors &= neighbors - 1) {
+            const i = w * 32 + 31 - Math.clz32(neighbors & -neighbors), dest = i * words;
+            for (let k = 0; k < words; ++k) work[dest + k] |= work[row + k];
+            work[dest + w] &= ~(1 << i);
+            work[dest + (j >>> 5)] &= ~(1 << j);
+          }
+        }
+      }
+      return cost;
+    }
+
+    const best = new Int32Array(n);
+    let bound = orderCost(best, 0, Infinity);
+    const trial = best.slice();
+    if (bound > 16384) {
+      const tries = Math.max(2, Math.min(256, Math.floor(5000000 / (n * n))));
+      for (let i = 0; i < tries; ++i) {
+        const c = orderCost(trial, 1 + random() * 4, bound);
+        if (c < bound) { best.set(trial); bound = c; }
+      }
+    }
+    if (optimize && bound > 262144) {
+      const current = best.slice();
+      const steps = Math.max(128, Math.min(36000, Math.floor(550000000 / (n * n))));
+      let price = bound;
+      for (let i = 0; i < steps; ++i) {
+        trial.set(current);
+        const a = Math.floor(random() * n), b = Math.floor(random() * n), x = trial[a];
+        if (random() < .62) {
+          if (a < b) trial.copyWithin(a, a + 1, b + 1);
+          else trial.copyWithin(b + 1, b, a);
+        } else trial[a] = trial[b];
+        trial[b] = x;
+        const t = .17 * Math.exp(-6 * i / steps);
+        const limit = price * Math.max(1e-12, random()) ** -t;
+        const c = orderCost(trial, -1, limit);
+        if (c < limit) {
+          current.set(trial);
+          price = c;
+          if (c < bound) { best.set(trial); bound = c; }
+        }
+      }
+    }
+    return best;
+  }
+
+  function substitutionTree(terms, order) {
+    const nodes = terms.map((v, i) => ({i, basis: [v], scope: v, l: null, r: null, parent: null}));
+    function join(l, r) {
+      const x = {i: nodes.length, basis: linearBasis([...l.basis, ...r.basis]),
+                 scope: l.scope | r.scope, l, r, parent: null};
+      l.parent = r.parent = x;
+      nodes.push(x);
+      return x;
+    }
+    let live = nodes.slice();
+    for (const index of order) {
+      const u = bit(index), here = [], keep = [];
+      for (const x of live) (x.scope & u ? here : keep).push(x);
+      if (!here.length) continue;
+      here.sort((x, y) => bitCount(x.scope) - bitCount(y.scope));
+      const node = here.reduce(join);
+      node.scope ^= u;
+      keep.push(node);
+      live = keep;
+    }
+    live.reduce(join);
+    return nodes;
+  }
+
+
+  // A group of parities can affect the rest of the sum only through
+  // combinations that both sides can express. Row-reduce the two spans,
+  // carrying along the contribution of the first to each dependency.
+  function overlap(left, right) {
+    const pivots = new Map(), shared = [];
+    for (const basis of [left, right]) {
+      for (const v of basis) {
+        let x = v, y = basis === left ? v : 0n;
+        while (x) {
+          const p = x & -x, old = pivots.get(p);
+          if (!old) { pivots.set(p, [x, y]); break; }
+          x ^= old[0];
+          y ^= old[1];
+        }
+        if (!x && y) shared.push(y);
+      }
+    }
+    return shared;
+  }
+
+  function priceNode(x) {
+    if (!x.l) return 0;
+    const a = x.l.basis.length, b = x.r.basis.length, c = x.basis.length;
+    x.width = linearBasis([...x.l.basis, ...x.r.basis]).length;
+    const d = a + b + c - x.width;
+    x.cost = 2 ** Math.min(100, x.width, d);
+    return x.cost;
+  }
+
+  function borderTree(nodes, count) {
+    const root = nodes[nodes.length - 1];
+    root.basis = [];
+    for (let j = nodes.length - 1; j >= count; --j) {
+      const {l, r, basis} = nodes[j];
+      const al = overlap(l.basis, linearBasis([...r.basis, ...basis]));
+      const ar = overlap(r.basis, linearBasis([...l.basis, ...basis]));
+      l.basis = al;
+      r.basis = ar;
+    }
+    let cost = 0;
+    for (const node of nodes) cost += priceNode(node);
+    return cost;
+  }
+
+  // Reassociate adjacent products to shorten the most expensive keys.
+  // In a rotation ((a b) c) -> ((a c) b), the only new interface is
+  // (a+c) ∩ (b+outside). The two affected ranks determine its dimension.
+  function improveTree(nodes, count, random, steps) {
+    const m = nodes.length - 1 - count;
+    const work = (w, a, b, c) => 2 ** Math.min(100, w, a + b + c - w) +
+      .35 * (2 ** Math.min(100, c) + 2 ** Math.min(100, a) + 2 ** Math.min(100, b));
+    let total = 0;
+    for (const x of nodes) {
+      if (x.l) total += x.price = work(x.width, x.l.basis.length, x.r.basis.length, x.basis.length);
+    }
+    let best = total, saved = null;
+    for (let i = 0; i < steps && m > 0; ++i) {
+      const x = nodes[count + Math.floor(random() * m)], y = x.parent;
+      const a = random() < .5 ? x.l : x.r, b = a === x.l ? x.r : x.l;
+      const c = y.l === x ? y.r : y.l;
+      const A = a.basis, B = b.basis, C = c.basis, D = y.basis;
+      const left = linearBasis([...A, ...C]), right = linearBasis([...B, ...D]);
+      const u = left.length, v = right.length;
+      const h = u + v - x.width - y.width + x.basis.length;
+      const px = work(u, A.length, C.length, h), py = work(v, B.length, D.length, h);
+      const change = px + py - x.price - y.price;
+      const temperature = .003 * Math.exp(-10 * i / steps);
+      if (change > 0 && change >= -Math.log(random()) * total * temperature) continue;
+      total += change;
+      x.basis = overlap(left, right);
+      x.l = a; x.r = c; c.parent = x; x.width = u; x.price = px;
+      y.l = x; y.r = b; b.parent = y; y.width = v; y.price = py;
+      if (total < best && (i % 40 === 0 || total < .99 * best)) {
+        best = total;
+        saved = nodes.map(z => [z.l, z.r, z.basis, z.parent]);
+      }
+    }
+    if (saved && best < total) {
+      for (const x of nodes) [x.l, x.r, x.basis, x.parent] = saved[x.i];
+    }
+    let cost = 0;
+    for (const x of nodes) cost += priceNode(x);
+    return cost;
+  }
+
+  function planParity(masks, seed, optimize) {
+    const random = orderRandom(seed);
+    const {terms, rank} = compactParities(masks);
+    const order = signOrder(terms, rank, random, optimize);
+    const nodes = substitutionTree(terms, order);
+    let cost = borderTree(nodes, masks.length);
+    if (optimize && cost > 262144) {
+      cost = improveTree(nodes, masks.length, random, 62000);
+    }
+    const root = nodes[nodes.length - 1];
+    return {nodes, root, rank, cost, terms};
+  }
+
+  // Coordinates of rows in a basis chosen in encounter order, and a
+  // basis of the linear dependencies among them.
+  function coordinates(rows) {
+    const pivots = new Map(), basis = [], indices = [], kernel = [], images = [];
+    for (let i = 0; i < rows.length; ++i) {
+      let x = rows[i], y = 0n;
+      while (x) {
+        const k = x & -x, old = pivots.get(k);
+        if (old) { x ^= old[0]; y ^= old[1]; }
+        else {
+          const flag = bit(basis.length);
+          pivots.set(k, [x, flag ^ y]);
+          basis.push(rows[i]);
+          indices.push(i);
+          y = flag;
+          break;
+        }
+      }
+      if (!x) {
+        let relation = bit(i);
+        for (const u of _bits(y)) relation |= bit(indices[indexOfBit(u)]);
+        kernel.push(relation);
+      }
+      images.push(y);
+    }
+    return {basis, images, kernel};
+  }
+
+  function transposeBits(rows, length) {
+    const columns = Array(length).fill(0n);
+    for (const [i, row] of rows.entries()) {
+      for (const u of _bits(row)) columns[indexOfBit(u)] |= bit(i);
+    }
+    return columns;
+  }
+
+  function combinations(masks, basis) {
+    return masks.map(m => {
+      let v = 0n;
+      for (const u of _bits(m)) v ^= basis[indexOfBit(u)];
+      return v;
+    });
+  }
+
+  // Contract the equation over GF(2), before doing any numerical work.
+  // A subtree has to expose only the parities available on BOTH sides
+  // of its boundary. Choose these as the first coordinates y. Every
+  // other coordinate t disappears here by adding its two cofactors.
+  // Inline pure products by composing their XOR substitutions. The
+  // resulting program has at most rank + 1 scalar definitions, even for
+  // thousands of factors. Its root has no inputs.
+  function scalarProgram(plan) {
+    const functions = [];
+    let bound = 0, width = 0;
+    function emit(x, root = false) {
+      const input = x.basis.length;
+      let local, args, axes;
+      if (!x.l) {
+        local = 1 - input;
+        axes = [plan.terms[x.i]];
+        args = [{ref: ~x.i, rows: [1n]}];
+      } else {
+        const {images, basis} = coordinates([...x.basis, ...x.l.basis, ...x.r.basis]);
+        axes = basis;
+        local = basis.length - input;
+        const pivot = input + x.l.basis.length;
+        const apply = (child, mapping) => emit(child).map(({ref, rows}) => ({
+          ref, rows: combinations(rows, mapping),
+        }));
+        args = apply(x.l, images.slice(input, pivot)).concat(apply(x.r, images.slice(pivot)));
+      }
+      if (!local && !root) return args;
+      bound += local;
+      width = Math.max(width, local + input);
+      // Factors independent of the local signs can move outside their sum.
+      const fixed = [], varying = [];
+      for (const atom of args) {
+        (atom.rows.some(m => m >> BigInt(input)) ? varying : fixed).push(atom);
+      }
+      const ref = functions.length;
+      functions.push({input, local, fixed, varying, axes});
+      return [{ref, rows: Array.from({length: input}, (_, i) => bit(i))}];
+    }
+    emit(plan.root, true);
+    if (bound !== plan.rank) throw new Error("Invalid parity substitution in scalar equation");
+    return {functions, width, masks: plan.terms};
+  }
+
+  function contractParities(wm, components, memo) {
+    const masks = [...wm.keys()].sort(compare);
+    const key = masks.join();
+    if (memo.parity?.key !== key) {
+      // A shared program contains only substitutions. Each address
+      // supplies its own coefficients and gets a separate scalar solve.
+      // A pin is a bounded retry. Avoid running the full tree search
+      // separately for each branch and address in the Python worker.
+      const plan = planParity(masks, 30, !memo.numeratorOnly);
+      memo.parity = {key, rank: plan.rank, ...scalarProgram(plan)};
+    }
+    const {rank} = memo.parity;
+    components.push({...memo.parity, weights: masks.map(m => wm.get(m))});
+    return rank;
+  }
+
+  // A scalar call only has to keep its table until the parent consumes
+  // it. Pack the largest live ranges first. When there is space, keep
+  // shared tables separate so that Gray-code steps can reuse them.
+  function stageLayout(functions, stages, capacity) {
+    const slots = stages.map(({input}, i) => ({i, last: i, size: 2 ** input, offset: 0}));
+    for (const [i, f] of functions.entries()) {
+      for (const {ref} of f.fixed.concat(f.varying)) if (ref >= 0) slots[ref].last = i;
+    }
+    const order = slots.slice().sort((a, b) => b.size - a.size);
+    let total = slots.reduce((s, b) => s + b.size, 0), end = 0;
+    const packed = [];
+    for (const slot of order) {
+      total -= slot.size;
+      if (end + slot.size + total <= capacity) {
+        slot.offset = end;
+      } else {
+        for (const other of packed) {
+          if (other.offset >= slot.offset + slot.size) break;
+          if (other.last >= slot.i && slot.last >= other.i) {
+            slot.offset = Math.max(slot.offset, other.offset + other.size);
+          }
+        }
+        if (slot.offset + slot.size > capacity) return null;
+        for (const other of packed) {
+          if (other.offset >= slot.offset + slot.size) break;
+          if (other.offset + other.size > slot.offset) other.shared = slot.shared = true;
+        }
+      }
+      end = Math.max(end, slot.offset + slot.size);
+      let at = packed.length;
+      while (at && packed[at - 1].offset > slot.offset) --at;
+      packed.splice(at, 0, slot);
+    }
+    for (const {i, offset, shared} of slots) {
+      stages[i].offset = offset;
+      stages[i].shared = Boolean(shared);
+    }
+    return end;
+  }
+
+  // Specialize the *contracted* functions to a workspace budget. Their
+  // axes are shared parities, followed by the coordinates summed locally.
+  // Binding one parity b·u=s replaces each incident row m by m XOR b and
+  // flips the two leaf coefficients when s=1. Recomputing the local row
+  // spaces makes even >64-bit arguments safe before a stage is allocated.
+  function narrowEquation({functions, masks, rank}, capacity) {
+    let stages = functions.map(({input, axes}) => ({input, axes}));
+    const terms = masks.slice(), flips = masks.map(() => 0n);
+    let cuts = 0, entries = 0, width = 0, work = 0n;
+    for (;;) {
+      width = 0;
+      let widest = 0;
+      for (const {input, axes} of stages) {
+        widest = Math.max(widest, input);
+        width = Math.max(width, axes.length);
+      }
+      if (width <= 26 && (entries = stageLayout(functions, stages, capacity))) break;
+      // Prefer coordinates that reduce several high-degree calls at once.
+      const scores = new Map();
+      for (const {input, axes} of stages) {
+        const size = 2 ** (input - widest);
+        const cost = 2 ** (axes.length - width);
+        for (let i = 0; i < axes.length; ++i) {
+          const v = axes[i];
+          const price = (i < input ? size : 0) + cost * (width > 26 ? 1 : .15);
+          scores.set(v, (scores.get(v) || 0) + price);
+        }
+      }
+      let chosen = 0n, best = -1;
+      for (const [v, score] of scores) if (score > best) { best = score; chosen = v; }
+      if (!chosen) return null;
+      const pivot = chosen & -chosen, flag = bit(cuts++);
+      const project = m => m & pivot ? m ^ chosen : m;
+      for (let i = 0; i < terms.length; ++i) {
+        if (terms[i] & pivot) {
+          terms[i] ^= chosen;
+          flips[i] |= flag;
+        }
+      }
+      stages = stages.map(({input, axes}) => {
+        const rows = axes.map(project);
+        return {input: linearBasis(rows.slice(0, input)).length, axes: linearBasis(rows)};
+      });
+    }
+
+    let bound = cuts;
+    for (const [j, stage] of stages.entries()) {
+      const {axes, input} = stage;
+      const fixed = [], varying = [];
+      for (const {ref} of [...functions[j].fixed, ...functions[j].varying]) {
+        const arg = ref < 0 ? [terms[~ref]] : stages[ref].axes.slice(0, stages[ref].input);
+        const {basis, images} = coordinates(axes.concat(arg));
+        if (basis.length !== axes.length) throw new Error("Unbound parity in contracted function");
+        const rows = images.slice(axes.length);
+        (rows.some(m => m >> BigInt(input)) ? varying : fixed).push({ref, rows});
+      }
+      const local = axes.length - input;
+      work += bit(axes.length);
+      bound += local;
+      Object.assign(stage, {local, fixed, varying});
+    }
+    if (bound !== rank) throw new Error("Incorrect number of summed parities");
+    return {stages, flips, cuts, width, entries, work};
+  }
+
+  // One page is reserved by the freestanding compiler for its stack.
+  // The dense arena also holds all leaf pairs, operand descriptors and
+  // at most three 9-bit XOR lookups per non-root function call.
+  const PAGE = 65536;
+  let wasm;
+  function getKernel() {
+    if (wasm === undefined) {
+      try { wasm = makeKernel?.() ?? null; }
+      catch { wasm = null; } // JavaScript also works where Wasm is disabled.
+    }
+    return wasm;
+  }
+
+  // Recover integer coefficients exactly even when they exceed a machine
+  // word. The L1 norm is submultiplicative in Z[ω], and the unnormalised
+  // sum has 2^rank terms. A modulus product > 2*bound fixes every sign.
+  const moduli = [];
+  function ringModuli(weights, rank) {
+    const norm = z => absInt(z.a) + absInt(z.b) + absInt(z.c) + absInt(z.d);
+    let bound = bit(rank + 1);
+    for (const [a, b] of weights) {
+      const l = norm(a), r = norm(b);
+      bound *= l > r ? l : r;
+    }
+    let product = 1n, count = 0;
+    while (product <= bound) {
+      if (count === moduli.length) {
+        let p = (moduli.at(-1) ?? (2 ** 30 + 1)) - 2;
+        next: for (; ; p -= 2) {
+          for (let k = 3; k * k <= p; k += 2) if (p % k === 0) continue next;
+          break;
+        }
+        moduli.push(p);
+      }
+      product *= BigInt(moduli[count++]);
+    }
+    return moduli.slice(0, count);
+  }
+
+  // Collect products of many binary weights into small functions of the
+  // independent parities they use. A 20-bit stage with 60 leaf arguments
+  // then needs just a few lookups per term. Reuse the temporary table
+  // space immediately after this stage, before starting its successor.
+  function groupProducts(plan, spareBytes) {
+    const lookup = 12 + 3 * 512 * 4;
+    if (spareBytes < lookup + 16) return plan;
+    const groups = [];
+    for (const f of plan.stages) {
+      for (const args of [f.fixed, f.varying]) {
+        const bits = f.input + (args === f.varying ? f.local : 0);
+        if (bits < 7 || args.length < 3) continue;
+        const leaves = args.filter(a => a.ref < 0);
+        const size = Math.min(bits - 3, 11);
+        for (let j = 0; j + 2 < leaves.length; j += size) {
+          const batch = leaves.slice(j, j + size);
+          const {basis, images} = coordinates(batch.map(a => a.rows[0]));
+          const span = 2 ** basis.length;
+          // Independent lookups are built once for each operand group.
+          groups.push({f, args, batch, basis, images, span, benefit: (batch.length - 1) * 2 ** bits});
+        }
+      }
+    }
+    const assigned = new Map(), used = new Map();
+    let peak = 0, extra = 0, work = plan.work;
+    for (const g of groups.sort((a, b) => b.benefit - a.benefit)) {
+      const offset = used.get(g.f) || 0;
+      const newPeak = Math.max(peak, offset + g.span);
+      if (16 * newPeak + extra + lookup > spareBytes) continue;
+      peak = newPeak;
+      extra += lookup;
+      g.offset = offset;
+      used.set(g.f, offset + g.span);
+      assigned.set(g.batch[0], g);
+      for (const a of g.batch.slice(1)) assigned.set(a, null);
+    }
+    if (!assigned.size) return plan;
+    const stages = [], mapping = [];
+    function remap(args) {
+      const result = [];
+      for (const arg of args) {
+        const g = assigned.get(arg);
+        if (g === null) continue;
+        if (!g) {
+          result.push(arg.ref < 0 ? arg : {ref: mapping[arg.ref], rows: arg.rows});
+          continue;
+        }
+        result.push({ref: stages.length, rows: g.basis});
+        stages.push({input: g.basis.length, local: 0, shared: true, varying: [],
+          offset: plan.entries + 2 * plan.flips.length + g.offset,
+          fixed: g.batch.map(({ref}, j) => ({ref, rows: [g.images[j]]}))});
+        work += BigInt(g.span);
+      }
+      return result;
+    }
+    for (const f of plan.stages) {
+      const fixed = remap(f.fixed), varying = remap(f.varying);
+      mapping.push(stages.length);
+      stages.push({...f, fixed, varying});
+    }
+    return {...plan, stages, work, peak, extra: extra + 16 * peak};
+  }
+
+  function stageJob(component, memo) {
+    if (memo.kernel === false || (component.width < 13 && memo.kernel !== true) || !getKernel()) return null;
+    const {weights, functions, rank, key} = component;
+    const bytes = Math.min(Math.floor(memo.memoryBytes / PAGE) * PAGE, 512 * 1024 * 1024);
+    const scratch = PAGE + weights.length * 32 + (functions.length + weights.length) * 12 +
+      (functions.length - 1) * (3 * 512 * 4);
+    const capacity = Math.floor((bytes - scratch) / 16);
+    if (capacity < functions.length) return null;
+    if (memo.narrow?.key !== key) {
+      const plan = narrowEquation(component, capacity);
+      memo.narrow = {key, shape: plan && groupProducts(plan, bytes - scratch - 16 * plan.entries)};
+    }
+    const plan = memo.narrow.shape;
+    if (!plan) return null;
+    const primes = memo.integer ? ringModuli(weights, rank) : [];
+    const needed = scratch + 16 * plan.entries + (plan.extra || 0);
+    return {...plan, weights, primes, bytes: PAGE * Math.ceil(needed / PAGE)};
+  }
+
+  // A row of a multi-bit argument is a linear form over GF(2). Use the
+  // kernel's popcount for individual parities and three small XOR
+  // lookups for a packed argument. Nothing here indexes an output word.
+  function prepareArena(job, kernel) {
+    const {entries, weights, stages, bytes} = job;
+    const memory = kernel.memory;
+    const pages = (bytes - memory.buffer.byteLength) / PAGE;
+    if (pages > 0) memory.grow(pages);
+    const words = new Uint32Array(memory.buffer);
+    let next = PAGE / 4 + 4 * (entries + 2 * weights.length + (job.peak || 0));
+    const pointers = [];
+    for (const f of stages) {
+      const args = f.fixed.concat(f.varying);
+      let pos = next;
+      pointers.push(4 * pos);
+      next += 3 * args.length;
+      for (const {ref, rows} of args) {
+        words[pos++] = ref < 0 ? entries + 2 * ~ref : stages[ref].offset;
+        words[pos++] = Number(rows[0] ?? 0n);
+        words[pos++] = rows.length <= 1 ? 0 : next * 4;
+        if (rows.length <= 1) continue;
+        const columns = transposeBits(rows, 27).map(Number);
+        for (let j = 0; j < 27; j += 9) {
+          words[next] = 0;
+          for (let k = 1; k < 512; ++k) {
+            words[next + k] = words[next + (k & (k - 1))] ^ columns[j + 31 - Math.clz32(k & -k)];
+          }
+          next += 512;
+        }
+      }
+    }
+    if (next * 4 > bytes) throw new Error("Invalid scalar workspace layout");
+    return pointers;
+  }
+
+  function packWeights(weights, prime) {
+    const columns = prime ? 4 : 2;
+    const data = prime ? new Uint32Array(8 * weights.length) : new Float64Array(4 * weights.length);
+    let exponent = 0, offset = 0, carry = 0;
+    for (const pair of weights) {
+      if (prime) {
+        const p = BigInt(prime);
+        for (const {a, b, c, d} of pair) {
+          for (const v of [a, b, c, d]) data[offset++] = Number(mod(v, p));
+        }
+      } else {
+        // Pull a common binary exponent out of each pair. Carry the
+        // fractional part forward so long products stay near unit scale.
+        const parts = [];
+        let e = -Infinity;
+        for (const {a, b, c, d} of pair) {
+          for (const [x, y] of [[2n*a, b-d], [2n*c, b+d]]) {
+            const part = x || y ? _scaled(x, y) : [0, 0];
+            if (part[0]) e = Math.max(e, part[1] + Math.log2(Math.abs(part[0])));
+            parts.push(part);
+          }
+        }
+        const power = Number.isFinite(e) ? Math.round(e + carry) : 0;
+        if (Number.isFinite(e)) carry += e - power;
+        exponent += power - 1;
+        for (const [m, shift] of parts) data[offset++] = ldexp(m, shift - power);
+      }
+    }
+    return {data, columns, exponent};
+  }
+
+  function binaryScalar(re, im, exponent) {
+    const [a, b] = integerRatio(re), [c, d] = integerRatio(im);
+    const den = b > d ? b : d;
+    return new Cyclotomic(a * (den / b), 0n, c * (den / d), 0n, exponent - indexOfBit(den));
+  }
+
+  // Each lane owns disjoint Gray-code intervals. Within an interval a
+  // single parity changes per step. Reuse unaffected F values verbatim.
+  function executeStages(job, lane, lanes, report) {
+    const kernel = getKernel();
+    if (!kernel) throw new Error("WebAssembly stage evaluator unavailable");
+    const {stages, weights, primes, entries, flips, cuts} = job;
+    const pointers = prepareArena(job, kernel);
+    const buffer = kernel.memory.buffer;
+    const values = primes.length ? new Uint32Array(buffer, PAGE) : new Float64Array(buffer, PAGE);
+    const slices = bit(cuts), total = slices * BigInt(primes.length || 1);
+    lane = BigInt(lane);
+    lanes = BigInt(lanes);
+    if (lane < 0n || lane >= lanes) throw new RangeError("Invalid solver lane");
+    const start = total * lane / lanes, end = total * (lane + 1n) / lanes;
+    const deps = [], shifts = stages.map(() => 0);
+    for (const f of stages) {
+      let mask = 0n;
+      for (const {ref} of f.fixed.concat(f.varying)) mask |= ref < 0 ? flips[~ref] : deps[ref];
+      deps.push(mask);
+    }
+    const root = stages.at(-1).offset;
+    const residues = primes.map(() => [0, 0, 0, 0]);
+    let sum = NIL, packed, last = -1, previous = -1n, terms = 0n;
+    for (let task = start; task < end; ++task) {
+      const pass = Number(task >> BigInt(cuts));
+      const index = task & (slices - 1n), s = index ^ (index >> 1n);
+      const prime = primes[pass];
+      if (pass !== last) {
+        last = pass;
+        packed = packWeights(weights, prime);
+        previous = -1n;
+      }
+      const {data, columns} = packed;
+      const changed = previous ^ s;
+      for (let i = 0; i < flips.length; ++i) {
+        if (previous >= 0n && !(flips[i] & changed)) continue;
+        const flip = parity(flips[i] & s);
+        const base = (entries + 2 * i) * columns;
+        for (let b = 0; b < 2; ++b) {
+          const src = (2 * i + (flip ^ b)) * columns;
+          for (let j = 0; j < columns; ++j) values[base + b * columns + j] = data[src + j];
+        }
+      }
+      let power = packed.exponent;
+      for (const [j, f] of stages.entries()) {
+        if (previous < 0n || f.shared || (changed & deps[j])) {
+          const args = [PAGE, f.offset, pointers[j], f.fixed.length, f.varying.length, f.input, f.local];
+          if (prime) kernel.integer_stage(...args, prime);
+          else {
+            const peak = kernel.complex_stage(...args);
+            if (!Number.isFinite(peak)) throw new Error("A stage exceeded its binary scale");
+            let shift = 0;
+            if (peak && (peak < 2 ** -64 || peak > 2 ** 64)) {
+              shift = binaryExponent(peak);
+              const stop = 2 * (f.offset + 2 ** f.input);
+              for (let k = 2 * f.offset; k < stop; ++k) values[k] = ldexp(values[k], -shift);
+            }
+            shifts[j] = shift;
+          }
+          terms += bit(f.input + f.local);
+        }
+        power += shifts[j];
+      }
+      if (prime) {
+        for (let k = 0; k < 4; ++k) residues[pass][k] = (residues[pass][k] + values[4 * root + k]) % prime;
+      } else {
+        sum = sum.add(binaryScalar(values[2 * root], values[2 * root + 1], power));
+      }
+      previous = s;
+      report?.({terms, done: task - start + 1n});
+    }
+    return {sum, residues};
+  }
+
+  function joinStages(job, parts) {
+    if (!job.primes.length) {
+      return parts.reduce((sum, {sum: {a, b, c, d, exponent}}) =>
+        sum.add(new Cyclotomic(a, b, c, d, exponent)), NIL);
+    }
+    // Incremental Chinese remaindering, followed by signed reconstruction.
+    const coefficients = [0n, 0n, 0n, 0n];
+    let product = 1n;
+    for (const [j, prime] of job.primes.entries()) {
+      const p = BigInt(prime);
+      let inv = 1n, base = product % p;
+      for (let k = p - 2n; k; k >>= 1n) {
+        if (k & 1n) inv = inv * base % p;
+        base = base * base % p;
+      }
+      for (let k = 0; k < 4; ++k) {
+        const v = parts.reduce((s, part) => s + BigInt(part.residues[j][k]), 0n);
+        coefficients[k] += product * mod((v - coefficients[k]) * inv, p);
+      }
+      product *= p;
+    }
+    return new Cyclotomic(...coefficients.map(c => c * 2n > product ? c - product : c));
+  }
+
+  // Demand-driven evaluation, starting at F_root(0). Only individual
+  // scalar values actually requested by a parent can enter this cache.
+  // No allocation depends exponentially on a sign count or word width.
+  function solveScalar({functions, weights}, progress, maxEntries) {
+    const cache = functions.map(() => new Map());
+    const limit = Math.floor(maxEntries / functions.length);
+    function product(args, word) {
+      let result = UNIT;
+      for (const {ref, rows} of args) {
+        if (ref < 0) {
+          result = result.mul(weights[~ref][parity(rows[0] & word)]);
+        } else {
+          let y = 0n;
+          for (let j = 0; j < rows.length; ++j) if (parity(rows[j] & word)) y |= bit(j);
+          result = result.mul(call(ref, y));
+        }
+        if (!result.nonzero()) break;
+      }
+      return result;
+    }
+    function call(ref, y) {
+      const known = cache[ref].get(y);
+      if (known) return known;
+      const {input, local, fixed, varying} = functions[ref];
+      let value = product(fixed, y);
+      if (value.nonzero() && local) {
+        let sum = NIL;
+        const stride = bit(input), end = bit(input + local);
+        for (let v = y; v < end; v += stride) {
+          sum = sum.add(product(varying, v));
+          progress();
+        }
+        value = value.mul(sum);
+      }
+      if (cache[ref].size < limit) cache[ref].set(y, value);
+      return value;
+    }
+    return call(functions.length - 1, 0n);
+  }
+
+  function formatNormalization(scales) {
+    const powers = new Map();
+    for (const {a, b} of scales) {
+      if (a === 1n && !b) continue;
+      const factor = b ? '(' + a + (b < 0n ? ' - ' : ' + ') + absInt(b) + '*sqrt(2))' : String(a);
+      powers.set(factor, 1 + (powers.get(factor) || 0));
+    }
+    return Array.from(powers, ([s, n]) => s + (n > 1 ? '^' + n : '')).join(' * ');
+  }
+
+  function formatScalar({a, b, c, d, exponent}) {
+    let s = "";
+    const symbols = ["", "ω", "i", "ω³"];
+    for (const [j, coefficient] of [a, b, c, d].entries()) {
+      if (!coefficient) continue;
+      s += coefficient < 0n ? (s ? " - " : "-") : (s ? " + " : "");
+      if (!j || absInt(coefficient) !== 1n) s += String(absInt(coefficient)) + (j ? "*" : "");
+      s += symbols[j];
+    }
+    if (!s) return "0";
+    return exponent ? "(" + s + ")*2^(" + exponent + ")" : s;
+  }
+
+  // Print the very same definitions and coefficients used by solve().
+  function formatEquation(address, scale, components, {power, zeta}, normalization) {
+    const prefix = "A(" + address + ") = ";
+    if (!scale.nonzero()) return prefix + "0";
+    const lines = [], pairs = new Map(), definitions = [], roots = [];
+    let offset = 0;
+    for (const {functions, weights} of components) {
+      const names = weights.map(([a, b]) => {
+        const key = a.key() + "|" + b.key();
+        if (!pairs.has(key)) {
+          const name = "W" + pairs.size;
+          pairs.set(key, name);
+          definitions.push(name + " = [" + formatScalar(a) + ", " + formatScalar(b) + "]");
+        }
+        return pairs.get(key);
+      });
+      function factor({ref, rows}) {
+        const masks = rows.map(m => "0x" + m.toString(16));
+        const arg = rows.length ? "X(v; " + masks.join(",") + ")" : "0";
+        return ref < 0 ? names[~ref] + "[" + arg + "]" : "F" + (ref + offset) + "(" + arg + ")";
+      }
+      for (const [j, {input, local, fixed, varying}] of functions.entries()) {
+        const factors = fixed.map(factor);
+        if (local) factors.push("Σ[t=0.." + (bit(local) - 1n) + "] (" + varying.map(factor).join(" * ") + ")");
+        lines.push("F" + (j + offset) + "(y) = " + factors.join(" * ") +
+          "    [v = y + " + bit(input) + "*t, 0 <= y < " + bit(input) + "]");
+      }
+      offset += functions.length;
+      roots.push("F" + (offset - 1) + "(0)");
+    }
+    if (!scale.equals(UNIT) || !roots.length) roots.unshift("(" + formatScalar(scale) + ")");
+    if (zeta) roots.unshift("exp(iπ/8)");
+    if (power) roots.unshift("2^(" + (power % 2 ? -power + "/2" : -power / 2) + ")");
+    const equation = [prefix + roots.join(" * ") + (normalization ? " / sqrt(D)" : ""),
+      "ω = exp(iπ/4)"];
+    if (lines.length) equation.push("X(v; m0,...,mk) = Σ[j=0..k] 2^j * parity(v AND mj)",
+      "t is local to its sum. In factors outside a sum use v = y.", "", ...lines.reverse(), "", ...definitions);
+    if (normalization) equation.push("D = " + normalization);
+    return equation.join("\n");
+  }
+
+  function scalarEquation(address, scale, components, reduction, denom, normalization, memo) {
+    if (!scale.nonzero()) components = [];
+    const summary = Object.freeze({
+      ...reduction, closed: !components.length,
+      signs: components.reduce((n, c) => n + c.rank, 0),
+      functions: components.reduce((n, c) => n + c.functions.length, 0),
+      width: components.reduce((n, c) => Math.max(n, c.width), 0),
+    });
+    // Evaluate the cost of the actual schedule without allocating any
+    // intermediate tables. A large unsliced sum is already expensive.
+    function workEstimate() {
+      let terms = 0n;
+      for (const c of components) {
+        const job = c.width < 40 && stageJob(c, memo);
+        if (job) terms += job.work * bit(job.cuts) * BigInt(job.primes.length || 1);
+        else for (const f of c.functions) terms += bit(f.input + f.local);
+      }
+      return terms;
+    }
+    let solution;
+    function* solveParts() {
+      if (solution) return solution;
+      let terms = 0;
+      const report = () => memo.onContraction?.({address, ...summary, terms});
+      function step() {
+        if (++terms % 2048 === 0) report();
+      }
+      let z = scale, floating = false;
+      for (const component of components) {
+        const job = stageJob(component, memo);
+        if (job) {
+          const total = bit(job.cuts) * BigInt(job.primes.length || 1);
+          const progress = ({terms, done, lanes = 1}) => memo.onContraction?.({
+            address, ...summary, terms, done, total, lanes, cuts: job.cuts,
+            bytes: job.bytes, stageWidth: job.width, integer: Boolean(job.primes.length),
+          });
+          const parts = yield {job, progress};
+          floating ||= !job.primes.length;
+          z = z.mul(joinStages(job, parts));
+        } else {
+          report();
+          z = z.mul(solveScalar(component, step, memo.maxEntries));
+          report();
+        }
+        if (!z.nonzero()) break;
+      }
+      if (memo.numeratorOnly) return solution = z;
+      solution = !z.nonzero() ? (floating ? czero : phaseResult(NIL, 0)) : reduction.weighted
+        ? z.amplitude(denom, reduction.power) : phaseResult(z, reduction.power, reduction.zeta);
+      return solution;
+    }
+    function solve() {
+      const it = solveParts();
+      let next = it.next();
+      while (!next.done) {
+        const {job, progress} = next.value;
+        progress({terms: 0n, done: 0n});
+        next = it.next([executeStages(job, 0, 1, progress)]);
+      }
+      return next.value;
+    }
+    async function solveAsync(run) {
+      const it = solveParts();
+      let next = it.next();
+      while (!next.done) next = it.next(await run(next.value.job, next.value.progress));
+      return next.value;
+    }
+    const oneShot = () => solution ?? (summary.closed ? solve() : null);
+    function grover(iterations = 1) {
+      const z = oneShot();
+      return {
+        expression: groverExpression(address, iterations),
+        amplitude: z ? groverStep(z, iterations) : null,
+      };
+    }
+    return Object.freeze({address, summary, solve, solveAsync, oneShot, workEstimate, grover,
+      toString: () => formatEquation(address, scale, components, reduction, normalization)});
+  }
+
+  class PhaseSum {
+    constructor(memo, stats = {independent: 0, conditionalGauss: 0}) {
+      this.p = new Map();          // square-free monomial -> coefficient mod 8
+      this.w = new Map();          // parity mask -> two cyclotomic weights
+      this.rem = new Set();        // unsummed signs
+      this.scale = UNIT;
+      this.memo = memo;
+      this.stats = stats;
+    }
+
+    load(program, specialize = m => m) {
+      for (const [op, m, a, b] of program.instructions) {
+        const mask = specialize(m);
+        if (op === "phase") {
+          // Expanding a long odd phase creates a term for every triple.
+          if ((a & 1) && bitCount(mask & ~1n) > 3) this.weight(mask, UNIT, UNIT.turn(a));
+          else this.phase(mask, a);
+        } else if (op === "cz") this.cz(mask, specialize(a));
+        else this.weight(mask, a, b);
+      }
+      return this.align(program.bits, program.checks.map(specialize));
+    }
+
+    add(m, c) {
+      const next = ((this.p.get(m) ?? 0) + c) & 7;
+      if (next) this.p.set(m, next);
+      else this.p.delete(m);
+    }
+
+    phase(mask, c) {
+      // Short-circuit vanishing higher terms for multiples of 2 and 4.
+      if ((c & 7) === 0) return;
+      if (c & 1) {
+        for (const [m, k] of xor_to_z8(mask & ~1n, mask & 1n)) this.add(m, c * k);
+        return;
+      }
+      if (mask & 1n) { this.add(0n, c); c = -c; }
+      let bits = mask & ~1n;
+      while (bits) {
+        const b = bits & -bits;
+        bits ^= b;
+        this.add(b, c);
+        if (c & 2) for (const other of _bits(bits)) this.add(b | other, -2 * c);
+      }
+    }
+
+    cz(a, b) {
+      for (const left of _bits(a)) {
+        for (const right of _bits(b)) this.add((left | right) & ~1n, 4);
+      }
+    }
+
+    weight(mask, a, b) {
+      if (mask & 1n) { [a, b] = [b, a]; mask ^= 1n; }
+      if (!mask) { this.scale = this.scale.mul(a); return; }
+      const old = this.w.get(mask);
+      if (old) {
+        a = old[0].mul(a);
+        b = old[1].mul(b);
+        this.w.delete(mask);
+      }
+      if (a.equals(b)) { this.scale = this.scale.mul(a); return; }
+      // A relative eighth root can be absorbed into P. Keep longer
+      // parities compact when expanding an odd phase would make a cubic.
+      const k = relativeTurn(a, b);
+      if (k >= 0 && (!(k & 1) || bitCount(mask) === 1)) {
+        this.scale = this.scale.mul(a);
+        this.phase(mask, k);
+      } else this.w.set(mask, [a, b]);
+    }
+
+    align(bits, deltas) {
+      const pivots = new Map();
+      for (let row of deltas) {
+        while (row > 1n) {
+          const pivot = bit(bitLength(row) - 1);
+          if (pivots.has(pivot)) row ^= pivots.get(pivot);
+          else { pivots.set(pivot, row); break; }
+        }
+        if (row === 1n) return false;
+      }
+      for (const piv of Array.from(pivots.keys()).sort((a, b) => compare(b, a))) {
+        this.substitute(piv, pivots.get(piv) ^ piv);
+      }
+      this.rem = signDifference(bits, pivots);
+      return true;
+    }
+
+    substitute(piv, sub) {
+      const replacement = xor_to_z8(sub & ~1n, sub & 1n);
+      for (const [m, c] of Array.from(this.p)) {
+        if (!(m & piv)) continue;
+        this.p.delete(m);
+        for (const [sm, sc] of replacement) this.add((m ^ piv) | sm, c * sc);
+      }
+      for (const [m, [a, b]] of Array.from(this.w)) {
+        if (!(m & piv)) continue;
+        this.w.delete(m);
+        this.weight(m ^ piv ^ sub, a, b);
+      }
+      this.rem.delete(piv);
+    }
+
+    // Index incidences once per reduction. "linear" is the parity L in
+    // 4 u L. The other nonlinear terms need a joint phase step.
+    incidences() {
+      const index = new Map();
+      for (const u of this.rem) index.set(u, {u, links: [], weights: [], linear: 0n, simple: true});
+      for (const [m, c] of this.p) {
+        if (!m || !(m & (m - 1n))) continue;
+        for (const u of _bits(m)) {
+          const entry = index.get(u);
+          const other = m ^ u;
+          entry.links.push([other, c]);
+          if (c === 4 && !(other & (other - 1n))) entry.linear ^= other;
+          else entry.simple = false;
+        }
+      }
+      for (const m of this.w.keys()) {
+        if (m & (m - 1n)) for (const u of _bits(m)) index.get(u).weights.push(m);
+      }
+      return index;
+    }
+
+    // Wid's two-sign Z8 identity. Derive the four relative phases in
+    // Z[ω] itself, including zero and unequal-magnitude cases.
+    reducePair(index) {
+      for (const {u, links, weights} of index.values()) {
+        const cu = this.p.get(u) ?? 0;
+        if (this.w.has(u) || weights.length || cu & 1 || !links.length ||
+            links.some(([m, c]) => (m & (m - 1n)) || (c & 1))) continue;
+        const special = links.filter(([, c]) => c === 2 || c === 6);
+        if (special.length > 1) continue;
+        const [v, ac] = special[0] || links[0];
+        const other = index.get(v), cv = this.p.get(v) ?? 0;
+        if (this.w.has(v) || other.weights.length || (cv & 1) ||
+            (ac === 4 && cv !== 0 && cv !== 4) ||
+            other.links.some(([m, c]) => (m & (m - 1n)) || (m !== u && c !== 4))) continue;
+
+        let R = 0n, S = 0n;
+        for (const [m] of links) if (m !== v) R ^= m;
+        for (const [m] of other.links) if (m !== u) S ^= m;
+        const simple = ac === 4 && !(cu & 3) && !(cv & 3);
+        const pair = simple ? null : pairPhases(ac, cu, cv);
+        if (!simple && !pair) continue;
+        for (const m of this.p.keys()) if (m & (u | v)) this.p.delete(m);
+        this.rem.delete(u);
+        this.rem.delete(v);
+        this.scale = this.scale.mul(TWO);
+        if (simple) {
+          this.cz(R | BigInt(cu >> 2), S | BigInt(cv >> 2));
+        } else {
+          const {root, p00, p10, p01, p11} = pair;
+          if (root) {
+            this.scale = this.scale.mul(ROOT2);
+          }
+          this.add(0n, p00);
+          this.phase(R, p10);
+          this.phase(S, p01);
+          if (p11 === 4) this.cz(R, S);
+          else if (p11) {
+            for (const [m, c] of xor_to_z8(R, 0n)) {
+              for (const [n, d] of xor_to_z8(S, 0n)) this.add(m | n, p11 * c * d);
+            }
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+
+    // Select independent vertices in the actual CZ graph. Conditional
+    // on all the unselected signs, their traces multiply. No selected
+    // vertex occurs in a cubic, a non-Clifford edge, a multi-bit weight
+    // or a selected neighbour's L. All traces use the same incidence map.
+    reduceIndependent(index) {
+      const nodes = [];
+      for (const entry of index.values()) {
+        if (entry.simple && !entry.weights.length) nodes.push(entry);
+      }
+      if (nodes.length < 2) return false;
+      const key = nodes.map(e => e.u.toString(16) + "/" + e.linear.toString(16)).join();
+      if (this.memo.independent?.key !== key) {
+        const picks = [], open = new Map(nodes.map(e => [e.u, e]));
+        for (const entry of nodes) {
+          entry.degree = entry.links.filter(([v]) => open.has(v)).length;
+        }
+        function remove(v) {
+          const e = open.get(v);
+          if (!e) return;
+          open.delete(v);
+          for (const [w] of e.links) if (open.has(w)) --open.get(w).degree;
+        }
+        while (open.size) {
+          let best;
+          for (const e of open.values()) {
+            if (!best || e.degree < best.degree ||
+                (e.degree === best.degree && e.links.length < best.links.length)) best = e;
+          }
+          picks.push(best.u);
+          remove(best.u);
+          for (const [v] of best.links) remove(v);
+        }
+        this.memo.independent = {key, picks};
+      }
+      const {picks} = this.memo.independent;
+      for (const u of picks) {
+        const {linear, links} = index.get(u);
+        const [a, b] = this.w.get(u) || [UNIT, UNIT];
+        const t = b.turn(this.p.get(u) ?? 0);
+        this.w.delete(u);
+        this.p.delete(u);
+        this.rem.delete(u);
+        for (const [m] of links) this.p.delete(m | u);
+        this.weight(linear, a.add(t), a.sub(t));
+      }
+      this.stats.independent += picks.length;
+      return true;
+    }
+
+    // For c u + 4 u L the exact sum is w0 + ω^c w1 (-1)^L.
+    // With one more parity A XOR u, it is still a two-entry weight if
+    // A=L or L=0. This also eliminates odd phases, with no angle fitting.
+    reduceWeighted(index) {
+      let chosen = null, score = Infinity;
+      for (const entry of index.values()) {
+        const {u, simple, linear, weights} = entry;
+        if (!simple || weights.length > 1) continue;
+        if (weights.length && linear && (weights[0] ^ u) !== linear) continue;
+        const cost = weights.length ? 0 : bitCount(linear);
+        if (cost < score) { score = cost; chosen = entry; }
+      }
+      if (!chosen) return false;
+      const {u, linear, links, weights} = chosen;
+      const [a, b] = this.w.get(u) || [UNIT, UNIT];
+      const t = b.turn(this.p.get(u) ?? 0);
+      this.w.delete(u);
+      this.p.delete(u);
+      this.rem.delete(u);
+      for (const [m] of links) this.p.delete(m | u);
+      if (!weights.length) {
+        this.weight(linear, a.add(t), a.sub(t));
+      } else {
+        const [f, g] = this.w.get(weights[0]);
+        this.w.delete(weights[0]);
+        const lo = a.mul(f).add(t.mul(g));
+        const hi = linear ? a.mul(g).sub(t.mul(f)) : a.mul(g).add(t.mul(f));
+        this.weight(weights[0] ^ u, lo, hi);
+      }
+      return true;
+    }
+
+    // Products on disjoint sets of signs separate exactly in the phase
+    // sum. Only split a reducible expression when a cofactor is needed.
+    independentParts() {
+      const groups = connectedMasks([...this.p.keys(), ...this.w.keys()]);
+      if (groups.length < 2) return null;
+      return groups.map(mask => {
+        const part = new PhaseSum(this.memo, this.stats);
+        for (const u of this.rem) if (u & mask) part.rem.add(u);
+        for (const [m, c] of this.p) if (m & mask) part.p.set(m, c);
+        for (const [m, w] of this.w) if (m & mask) part.w.set(m, w);
+        return part;
+      });
+    }
+
+    // Equal pair phases depend on the number of ones alone. Many different
+    // assignments then have the same residual polynomial. Collect their
+    // coefficients by degree, retaining all the individual linear phases.
+    symmetricSum() {
+      if (this.p.size < this.rem.size * (this.rem.size - 1) / 2) return null;
+      for (const m of this.w.keys()) if (m & (m - 1n)) return null;
+      let pair = 0, count = 0;
+      for (const [m, c] of this.p) {
+        if (!(m & (m - 1n))) continue;
+        if (bitCount(m) !== 2 || (pair && pair !== c)) return null;
+        pair = c;
+        ++count;
+      }
+      if (count !== this.rem.size * (this.rem.size - 1) / 2) return null;
+      const degrees = [UNIT];
+      for (const u of this.rem) {
+        const [a, b] = this.w.get(u) || [UNIT, UNIT];
+        const t = b.turn(this.p.get(u) || 0);
+        degrees.push(NIL);
+        for (let k = degrees.length - 1; k > 0; --k) {
+          degrees[k] = degrees[k].mul(a).add(degrees[k - 1].mul(t));
+        }
+        degrees[0] = degrees[0].mul(a);
+      }
+      return degrees.reduce((s, z, k) => s.add(z.turn(pair * k * (k - 1) / 2)), NIL);
+    }
+
+    // Cofactors of the same polynomial close the last case. Every term
+    // keeps its original coefficient. The number of unbound signs strictly
+    // decreases, so there is no eligibility failure or second evaluator.
+    contract(components) {
+      const prefix = this.scale.turn(this.p.get(0n) ?? 0);
+      this.p.delete(0n);
+      this.scale = UNIT;
+      const symmetric = this.symmetricSum();
+      if (symmetric) return prefix.mul(symmetric);
+      const parts = this.independentParts();
+      if (parts) {
+        let value = prefix;
+        for (const part of parts) {
+          value = value.mul(part.reduce(components));
+          if (!value.nonzero()) break;
+        }
+        return value;
+      }
+
+      const weights = parityWeights(this.p, this.w);
+      let value = prefix;
+      for (const [m, [a, b]] of weights) {
+        if (!a.equals(b)) continue;
+        value = value.mul(a);
+        weights.delete(m);
+      }
+      // After fixing x and taking local traces, formerly distinct weights
+      // can coalesce into a phase or a delta. Test for newly available
+      // quadratic directions before committing to any boundary sums.
+      if (weights.size) {
+        const instructions = [], deltas = [], protectedRows = [];
+        let factor = UNIT;
+        for (const [m, [a, b]] of weights) {
+          if (!a.nonzero() || !b.nonzero()) {
+            deltas.push(m ^ BigInt(!a.nonzero()));
+            factor = factor.mul(a.nonzero() ? a : b);
+          } else {
+            const k = relativeTurn(a, b);
+            if (k < 0) {
+              protectedRows.push(m);
+              instructions.push(["weight", m, a, b]);
+            } else {
+              factor = factor.mul(a);
+              instructions.push(["phase", m, k]);
+            }
+          }
+        }
+        if (deltas.length || linearBasis(protectedRows).length < this.rem.size) {
+          const reduced = reducePhaseProgram({n: 0}, instructions, deltas, _scope(this.rem));
+          if (reduced.bits.length < this.rem.size) {
+            this.stats.conditionalGauss += this.rem.size - reduced.bits.length;
+            const next = new PhaseSum(this.memo, this.stats);
+            if (!next.load(reduced)) return NIL;
+            const pow = reduced.twos + (reduced.roots >> 1);
+            if (reduced.roots & 1) factor = factor.mul(ROOT2);
+            return value.mul(factor).mul(new Cyclotomic(bit(pow), 0n, 0n, 0n)).mul(next.reduce(components));
+          }
+        }
+      }
+      // Candidate checks need only proven zeros. Leave any remaining
+      // boundary sum unevaluated and unplanned in that mode.
+      if (components === null) return value;
+      const rank = weights.size ? contractParities(weights, components, this.memo) : 0;
+      const free = this.rem.size - rank;
+      return free ? value.mul(new Cyclotomic(bit(free), 0n, 0n, 0n)) : value;
+    }
+
+    reduce(components) {
+      if (this.rem.size >= 24 && this.w.size) {
+        const parts = this.independentParts();
+        if (parts) {
+          let value = this.scale.turn(this.p.get(0n) ?? 0);
+          let free = this.rem.size;
+          for (const part of parts) {
+            free -= part.rem.size;
+            value = value.mul(part.reduce(components));
+            if (!value.nonzero()) return NIL;
+          }
+          if (free) value = value.mul(new Cyclotomic(bit(free), 0n, 0n, 0n));
+          return value;
+        }
+      }
+
+      reduction: while (this.rem.size) {
+        if (!this.scale.nonzero()) return NIL;
+
+        // A zero entry is exactly the same GF(2) constraint as 1+χ(m).
+        for (const [m, [a, b]] of this.w) {
+          if (a.nonzero() && b.nonzero()) continue;
+          this.w.delete(m);
+          const pivot = bit(bitLength(m) - 1);
+          this.scale = this.scale.mul(a.nonzero() ? a : b);
+          this.substitute(pivot, (m ^ pivot) | BigInt(!a.nonzero()));
+          continue reduction;
+        }
+
+        const index = this.incidences();
+        let reduced = false;
+        for (const {u, links, weights} of index.values()) {
+          if (links.length || weights.length) continue;
+          const c = this.p.get(u) ?? 0;
+          const pair = this.w.get(u);
+          this.p.delete(u);
+          this.w.delete(u);
+          this.rem.delete(u);
+          if (pair || (c & 1)) {
+            const [a, b] = pair || [UNIT, UNIT];
+            this.scale = this.scale.mul(a.add(b.turn(c)));
+          } else if (c === 4) {
+            return NIL;
+          } else if (!c) {
+            this.scale = this.scale.mul(TWO);
+          } else {
+            this.scale = this.scale.mul(ROOT2);
+            this.add(0n, c === 2 ? 1 : 7);
+          }
+          reduced = true;
+        }
+        if (reduced || this.reducePair(index)) continue;
+        if (this.memo.integer && this.reduceIndependent(index)) continue;
+        if (this.reduceWeighted(index)) continue;
+        return this.contract(components);
+      }
+      return this.scale.turn(this.p.get(0n) ?? 0);
+    }
+  }
+
+  const phasePairs = new Map();
+  function pairPhases(ac, cu, cv) {
+    const key = (ac << 6) | (cu << 3) | cv;
+    if (phasePairs.has(key)) return phasePairs.get(key);
+    const phis = [];
+    let root;
+    for (let r = 0; r <= 1; ++r) {
+      for (let s = 0; s <= 1; ++s) {
+        const e1 = (4 * r + cu) & 7, e2 = (4 * s + cv) & 7;
+        const v = UNIT.add(UNIT.turn(e1)).add(UNIT.turn(e2)).add(UNIT.turn(ac + e1 + e2));
+        let k = relativeTurn(TWO, v);
+        const hasRoot = k === -1;
+        if (hasRoot) k = relativeTurn(TWO.mul(ROOT2), v);
+        if (k === -1 || (root !== undefined && root !== hasRoot)) {
+          phasePairs.set(key, null);
+          return null;
+        }
+        root = hasRoot;
+        phis.push(k);
+      }
+    }
+    const [p00, b, a, d] = phis;
+    const pair = {root, p00, p10: (a - p00) & 7, p01: (b - p00) & 7, p11: (d - a - b + p00) & 7};
+    phasePairs.set(key, pair);
+    return pair;
+  }
+
+  function prepareReader(poly, options) {
+    const shortcut = shortcuts.get(poly)?.(options);
+    const reduction = reductions.get(poly);
+    const original = poly;
+    if (!shortcut) poly = _fold_signs(foldInverseRotations(reduction?.poly ?? poly));
+    const visible = bit(poly.n + 1) - 1n;
+    let coefficients = [];
+    let evaluate = shortcut ?? phaseProgram(poly, coefficients, options, reduction?.stats);
+    // Removing gates can change the projection and even leave a wider
+    // residual sum. Prefer the original ordering on ties.
+    if (reduction && !evaluate.summary.closed) {
+      const base = _fold_signs(foldInverseRotations(original)), decoded = [];
+      const other = phaseProgram(base, decoded, options);
+      if (other.summary.remaining <= evaluate.summary.remaining) {
+        poly = base;
+        coefficients = decoded;
+        evaluate = other;
+      }
+    }
+    const support = shortcut || (evaluate.support && evaluate.summary.hidden >= 12) ? evaluate.support : null;
+    function projection(requested) {
+      const {decoded, negative} = decodeFactors(poly, visible, coefficients);
+      const {buckets, pinned} = projectHidden(decoded, visible);
+      const info = projectedCandidates(poly, requested, visible, negative, buckets, pinned,
+                                       pinned && evaluate.outputCheck?.());
+      const {candidates, enoughTies, k} = info;
+      const last = bit(poly.n) - 1n;
+      if (!enoughTies && candidates.length < k && !candidates.includes(last)) candidates.push(last);
+      return info;
+    }
+    const project = k => support ? support(k) : fixedWords(projection(k), k);
+    return {evaluate, support, projection, project};
+  }
+
+  function fixedWords({candidates, periods}, requested) {
+    let words = unique(candidates).slice(0, requested);
+    for (const shift of periods) {
+      if (words.length >= requested) break;
+      words = unique(words.concat(words.map(x => x ^ shift))).slice(0, requested);
+    }
+    return words;
+  }
+
+  // Use the same fixed candidate list as the browser, without forming
+  // a scalar equation or asking for any of its amplitudes.
+  function candidateAddresses(poly) {
+    return prepareReader(poly, {}).project(16);
+  }
+
+  function top16_direct(poly, requested = 16, onProgress, onReader, options = {}) {
+    if (requested <= 0) return [];
+    if (!Number.isSafeInteger(requested)) throw new RangeError("Expected an integer candidate count");
+    const {evaluate, support, projection} = prepareReader(poly, options);
+    if (onReader) onReader(checkedReader(poly, evaluate));
+    function contractCandidates(words) {
+      options.onCandidates?.(words);
+      const rows = [];
+      onProgress?.(0, words.length);
+      const equations = words.map(x => {
+        const equation = evaluate.contract(x);
+        options.onEquation?.(equation);
+        return equation;
+      });
+      if (options.equationsOnly) return equations;
+      if (options.runStages) {
+        return (async () => {
+          for (const equation of equations) {
+            const x = equation.address;
+            options.onAddress?.(x, rows.length, words.length);
+            const amp = await equation.solveAsync(options.runStages);
+            const row = [probability(amp), x, amp];
+            rows.push(row);
+            options.onRow?.(row);
+            onProgress?.(rows.length, words.length);
+          }
+          return rows.sort(rowOrder);
+        })();
+      }
+      for (const equation of equations) {
+        const x = equation.address;
+        options.onAddress?.(x, rows.length, words.length);
+        const amp = equation.solve();
+        const row = [probability(amp), x, amp];
+        rows.push(row);
+        options.onRow?.(row);
+        onProgress?.(rows.length, words.length);
+      }
+      return rows.sort(rowOrder);
+    }
+    // The output support is known exactly. Skip the bounded projection
+    // for large closed sums. Retain Wid's small-circuit zero rows.
+    if (support) return contractCandidates(support(requested));
+    const info = projection(requested);
+    const {candidates, alternatives, periods, k} = info;
+
+    // The interactive list is fixed before scoring. Expand any missing
+    // periodic partners first and actually evaluate every displayed x.
+    // The desktop-compatible API also supports its adaptive search below.
+    if (options.fixedCandidates || options.equationsOnly || (!alternatives?.length && !periods.length && candidates.length <= requested)) {
+      return contractCandidates(fixedWords(info, requested));
+    }
+    options.onCandidates?.(candidates.slice(0, requested));
+    const total = null;
+    onProgress?.(0, total);
+    const rows = [], representatives = new Set();
+    const words = _ordered_words(candidates, alternatives, periods, rows, k);
+    let next = words.next();
+    function score() {
+      while (!next.done) {
+        const first = _representative(next.value, periods);
+        if (!representatives.has(first)) {
+          const amp = evaluate(next.value);
+          representatives.add(first);
+          rows.push([probability(amp), first, amp]);
+          onProgress?.(rows.length, total);
+        }
+        next = words.next();
+      }
+      rows.sort(rowOrder);
+      for (const shift of periods) {
+        const count = rows.length;
+        for (let j = 0; j < count; ++j) {
+          const [p, x, amp] = rows[j];
+          rows.push([p, x ^ shift, amp]);
+        }
+        rows.sort(rowOrder);
+        if (rows.length > k) rows.length = k;
+      }
+      return rows.slice(0, requested);
+    }
+    options.onScorer?.(score);
+    return score();
+  }
+
+  // A direct query uses exactly the same algebra and does no peak search.
+  function amplitudeReader(poly, options = {}) {
+    return checkedReader(poly, prepareReader(poly, options).evaluate);
+  }
+
+  // The prototype's first pin is a cut in its own, pre-reduction masks.
+  // Exchange it with the first hidden sign and expose it as output bit n.
+  // This keeps all remaining signs contiguous and the normalization intact.
+  function pinSolver(poly, index) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= poly.hidden) {
+      throw new RangeError("Pin outside the source polynomial");
+    }
+    const first = bit(poly.n + 1), pivot = first << BigInt(index);
+    const factors = poly.factors.map(f => f.map(([c, m]) =>
+      [c, Boolean(m & first) === Boolean(m & pivot) ? m : m ^ first ^ pivot]));
+    const lifted = new OutputPolynomial(poly.n + 1, poly.hidden - 1, poly.power, factors);
+    const cut = {};
+    const program = phaseProgram(_fold_signs(lifted), [], {kernel:false}, undefined, cut);
+    return (address, preferred, forced, budget = 1n << 22n) => {
+      const x = checkedAddress(poly.n, address);
+      const start = preferred < 0 ? x | bit(poly.n) : x;
+      const preferredBranch = program.contract(start);
+      budget -= preferredBranch.workEstimate();
+      if (budget < 0n) return null;
+      if (forced) return cut.normalize(preferredBranch.solve());
+      const other = program.contract(start ^ bit(poly.n));
+      if (other.workEstimate() > budget) return null;
+      return cut.normalize(preferredBranch.solve().add(other.solve()));
+    };
+  }
+
+  function checkedAddress(n, x) {
+    if (Number.isSafeInteger(x)) x = BigInt(x);
+    if (typeof x !== "bigint" || x < 0n || bitLength(x) > n) {
+      throw new RangeError(`Expected an unsigned ${n}-bit address`);
+    }
+    return x;
+  }
+
+  function checkedReader(poly, evaluate) {
+    const read = x => evaluate(checkedAddress(poly.n, x));
+    read.contract = x => evaluate.contract(checkedAddress(poly.n, x));
+    read.oneShot = x => read.contract(x).oneShot();
+    read.score = x => evaluate.score ? evaluate.score(checkedAddress(poly.n, x)) : probability(read(x));
+    read.summary = evaluate.summary;
+    return read;
+  }
+
+  function parseBasis(text) {
+    const s = decimalDigits(String(text || "0").trim());
+    const m = /^([+-]?)(0[xX](?:_?[\da-fA-F])+|0[oO](?:_?[0-7])+|0[bB](?:_?[01])+|0(?:_?0)*|[1-9](?:_?\d)*)$/.exec(s);
+    if (!m) throw new Error(`invalid literal for int() with base 0: ${repr(String(text))}`);
+    return (m[1] === "-" ? -1n : 1n) * BigInt(m[2].replaceAll("_", ""));
+  }
+
+  function _listing(ring) {
+    const poly = ring.read();
+    return poly.first16().map((factor, i) => [String(i + 1), poly.format_factor(factor)]);
+  }
+
+  function _position_text(ring) {
+    return "Position\tWalsh factor\n" + _listing(ring).map(row => row.join("\t")).join("\n");
+  }
+
+  function* _amplitude_rows(ring, candidates, precision = 10) {
+    const n = ring.read().n;
+    for (const [prob, x, amp] of candidates) {
+      const number = formatNumber(amp.real, precision) + formatNumber(amp.imag, precision, true) + "i";
+      yield [String(x), x.toString(2).padStart(n, "0"), number, formatNumber(prob, precision)];
+    }
+  }
+
+  function _amplitude_text(ring, candidates) {
+    return "Candidate address\tBasis state\tEstimated amplitude\tEstimated probability\n" +
+      Array.from(_amplitude_rows(ring, candidates, 17), row => row.join("\t")).join("\n");
+  }
+
+  const _EXAMPLE = `OPENQASM 3.0;
+include "stdgates.inc";
+
+qubit[5] q;
+bit[5] c;
+
+// Prepare and entangle
+h q;
+cx q[0], q[3];
+cz q[1], q[2];
+t q[1];
+
+// Recombine
+ry(pi/4) q[4];
+h q[1];
+cx q[1], q[4];
+
+c = measure q;
+`;
+
+  return Object.freeze({
+    build: 12, executeStages, rowOrder, qasmGate, matchAmplification, groverStep, groverQasm, groverExpression,
+    compile_qasm, LayeredRing, OutputPolynomial, top16_direct, candidateAddresses, amplitudeReader, pinSolver, parseBasis,
+    _parse, _layers, _decompose, _polynomial, _align, _rotation, _coefficients, _scaled,
+    _Z, _z_to_complex, _output_periods, _fold_signs, _listing, _position_text,
+    _amplitude_rows, _amplitude_text, _EXAMPLE, formatNumber, probability, compareProbabilityText,
+    gates: Object.freeze([..._GATES]),
+  });
+}
+
+if (typeof module !== "undefined" && module.exports) module.exports = createWidV7(require("./kernel.js"));
