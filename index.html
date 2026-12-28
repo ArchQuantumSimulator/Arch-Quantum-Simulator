@@ -87,8 +87,8 @@
           <option value="26">26 bits (1 GiB)</option>
         </select>
         <label for="cutwidthBits">Bits</label>
-        <input id="cutwidthBits" type="number" min="0" max="26" step="1" value="26" inputmode="numeric"
-               title="User-specified cutwidth / table bit budget (0 to 26 bits; 20 bits = 16 MiB, 26 bits = 1 GiB)">
+        <input id="cutwidthBits" type="number" min="0" step="1" value="26" inputmode="numeric"
+               title="User-specified cutwidth / table bit budget (any nonnegative integer; 20 bits = 16 MiB, 26 bits = 1 GiB, 28 bits = 4 GiB)">
         <label for="candidateMode">Top 16</label>
         <select id="candidateMode" disabled title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
           <option value="prefix" selected>Sequential prefix mass</option>

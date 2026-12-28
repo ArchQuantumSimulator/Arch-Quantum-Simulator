@@ -3117,14 +3117,14 @@ function createWidV7(kernelFactory) {
     const retained = [...chosen.values()].slice(0,limit);
     const freq = Math.max(0, retained.length - translations);
     const dirs = retained.slice(translations).concat(retained.slice(0,translations));
-    const codes = new Map(dirs.map((x, i) => [pivot(x), 1 << i]));
+    const codes = new Map(dirs.map((x, i) => [pivot(x), i < 32 ? ((1 << i) >>> 0) : 2 ** i]));
     function locate(x, translationOnly = false) {
       let index = 0;
       while (x) {
         const p = pivot(x);
         if (!codes.has(p)) return -1;
         x ^= chosen.get(p);
-        index ^= codes.get(p);
+        index = (index ^ codes.get(p)) >>> 0;
         if (translationOnly) x &= ~support;
       }
       return index;
@@ -3149,9 +3149,9 @@ function createWidV7(kernelFactory) {
         continue;
       }
       active = Math.max(active, 2**(32 - Math.clz32(diff)));
-      const step = diff & -diff, re = k & 1 ? s : 0, im = k & 1 ? 0 : -s;
+      const step = (diff & -diff) >>> 0, re = k & 1 ? s : 0, im = k & 1 ? 0 : -s;
       for (let base = 0; base < active; base += step*2) for (let i = base; i < base+step; ++i) {
-        const u = i*2, v = (i ^ diff)*2;
+        const u = i*2, v = ((i ^ diff) >>> 0)*2;
         const a = data[u], b = data[u+1], d = data[v], e = data[v+1];
         const flip = parity32(i & mask) ? -1 : 1;
         const r = re*flip, f = im*flip;
@@ -3162,7 +3162,8 @@ function createWidV7(kernelFactory) {
       }
     }
     // Rotate the pure sign coordinates back into the readout basis once.
-    for (let step = 1; step < 1 << freq; step *= 2) {
+    const freqLim = 2 ** freq;
+    for (let step = 1; step < freqLim; step *= 2) {
       for (let base = 0; base < size; base += 2*step) for (let i = 2*base; i < 2*(base+step); ++i) {
         const a = data[i], b = data[i+2*step];
         data[i] = (a+b)*Math.SQRT1_2;
@@ -5553,8 +5554,8 @@ function createWidV7(kernelFactory) {
       while (v) {
         const p = lowBit(v), row = rows.get(p);
         if (!row) {
-          if (rows.size === limit) return -1;
-          const slot = preferred || ((live+1) & ~live);
+          if (rows.size >= limit || rows.size >= 31) return -1;
+          const slot = (preferred || ((live+1) & ~live)) >>> 0;
           rows.set(p, {v, slot, output});
           live |= slot;
           width = Math.max(width, 32 - Math.clz32(slot));
@@ -5634,7 +5635,7 @@ function createWidV7(kernelFactory) {
     function factors(ws) {
       const masks = ops.map(op => [op.x & support, 0n, op.theta * op.theta || 1]);
       for (const {output} of terminal) if (output) masks.push([0n, output, 1]);
-      const buf = ws || new Float64Array(2 << width);
+      const buf = ws || new Float64Array(2 * (2 ** width));
       return [{masks, leaves: null, subOps: ops, work: ops.length, evalLp: (coords, t) => probToLp(probability(value(coords, t, buf)))}];
     }
     return {value, candidates, transDirs, factors, width, rotations:ops.length, mask};
@@ -5870,13 +5871,14 @@ function createWidV7(kernelFactory) {
     const summary = candidateMode || frames.length ? Object.freeze({...baseSummary, candidateMode: activeCandMode}) : baseSummary;
     const {n} = circuit;
     const algebraic = !summary.estimated && symbolic &&
-      tables.every(g => (1 << g.dirs.length) * Math.max(1,g.ops.length) <= 262144);
+      tables.every(g => (2 ** g.dirs.length) * Math.max(1,g.ops.length) <= 262144);
     // A frame starts with just index zero live. Every new index is
     // overwritten before it is read, so all frames can share one array.
-    const workspace = summary.joint ? new Float64Array(2 << jointWidth) : null;
+    const workspace = summary.joint ? new Float64Array(2 * (2 ** jointWidth)) : null;
     for (const table of tables) {
       const {dirs, ops, freq} = table;
-      Object.assign(table, (algebraic ? exactSignals : floatingSignals)(1 << dirs.length, ops, freq));
+      if (dirs.length > 31) throw new RangeError(`Cannot allocate a ${dirs.length}-bit table (exceeds JavaScript TypedArray limit)`);
+      Object.assign(table, (algebraic ? exactSignals : floatingSignals)(2 ** dirs.length, ops, freq));
       delete table.ops;
     }
     function value(address) {
@@ -7390,8 +7392,8 @@ function createWidV7(kernelFactory) {
 
   function oracleInput(input, start, maxBits) {
     if (maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" && maxBits !== "pfaffian" &&
-        (!Number.isInteger(maxBits) || maxBits < 0 || maxBits > 26)) {
-      throw new RangeError("Expected an Oracle signal width from 0 to 26 bits (up to 1 GiB per table)");
+        (!Number.isSafeInteger(maxBits) || maxBits < 0)) {
+      throw new RangeError("Expected a nonnegative integer Oracle signal bit width");
     }
     let circuit;
     if (typeof input === "string") {
@@ -7499,8 +7501,8 @@ function createWidV7(kernelFactory) {
     if (candidateMode !== undefined && !CANDIDATE_MODES.has(candidateMode)) {
       throw new RangeError("Expected candidateMode to be marginal, prefix or analytic");
     }
-    if (!Number.isInteger(cutwidthBits) || cutwidthBits < 0 || cutwidthBits > 26) {
-      throw new RangeError("Expected cutwidthBits from 0 to 26 bits (up to 1 GiB)");
+    if (!Number.isSafeInteger(cutwidthBits) || cutwidthBits < 0) {
+      throw new RangeError("Expected a nonnegative integer cutwidthBits");
     }
     const circuit = oracleInput(input, start, maxBits);
     const {n} = circuit, {summary, value, candidates} = oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits);

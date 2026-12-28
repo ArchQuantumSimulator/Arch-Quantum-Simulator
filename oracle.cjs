@@ -57,11 +57,11 @@ async function main() {
       "  --history MASK   Inspect one full branch sign at one address (bit 0 selects row 1)\n" +
       "  Default          Spinor Pfaffian contraction (up to --cutwidth-bits N, default 26 = 1 GiB)\n" +
       "  --pfaffian       Force ring-routed Spinor Pfaffian contraction explicitly\n" +
-      "  --cutwidth-bits  Active cutwidth bit budget for Spinor Pfaffian (0..26, default: 26)\n" +
+      "  --cutwidth-bits  Active cutwidth bit budget for Spinor Pfaffian (any nonnegative integer, default: 26)\n" +
       "  --auto           Polynomial Pauli conjugation (can return labeled estimates)\n" +
       "  --bit-agnostic   Phase (full sum) retains every rotation and can take exponential time\n" +
       "  --candidate-mode prefix|marginal|analytic polynomial top-16 readout (default: prefix)\n" +
-      "  --max-bits N     Request the direct coefficient tables explicitly (0..26)\n" +
+      "  --max-bits N     Request the direct coefficient tables explicitly (any nonnegative integer)\n" +
       "  --require-full   Disallow estimates\n" +
       "Optional readout modes are --readout, --block or --decode readout.json");
     if (!values.help) process.exitCode = 1;

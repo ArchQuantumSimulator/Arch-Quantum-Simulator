@@ -639,7 +639,7 @@ h q[23];
     if (!el) return 26;
     const raw = Number(el.value.trim());
     if (!Number.isFinite(raw)) return 26;
-    return Math.max(0, Math.min(26, Math.trunc(raw)));
+    return Math.max(0, Math.trunc(raw));
   }
   function syncOracleControls(syncBitsFromPreset = false) {
     const mode = $("signalBits").value;
