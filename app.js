@@ -789,7 +789,7 @@ h q[23];
       `Grover · ${summary.data} data qubits · ${summary.ancillas} restored workspace qubits` +
       (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] in |−⟩`) +
       ` · ${summary.marked} marked · ${summary.iterations} iteration(s)` :
-      `Direct read · ${summary.pfaffian ? "spinor Pfaffian" : summary.phase?.tableFree ? "phase polynomial" : summary.active + " active bits"} · all ${summary.rotations} residual rotations retained` +
+      `Direct read · ${summary.pfaffian ? "spinor Pfaffian" + (summary.active ? ` (${summary.active} active bits)` : "") : summary.phase?.tableFree ? "phase polynomial" : summary.active + " active bits"} · all ${summary.rotations} residual rotations retained` +
       (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "") +
       (summary.joint ? ` · ${summary.joint} handled by coherent summation` : "") +
       (summary.baked ? ` · ${summary.baked} handled by Pauli-frame baking` : "") +

@@ -452,7 +452,7 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   color: var(--medium);
   font-size: 12px;
 }
-.oracle-settings select {
+.oracle-settings select, .oracle-settings input[type="number"] {
   font: inherit;
   color: var(--text);
   border: 1px solid #2b3c54;
@@ -462,6 +462,8 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   max-width: 100%;
   min-width: 0;
 }
+#cutwidthBits { width: 54px; padding: 4px 6px; }
+.oracle-settings select:disabled, .oracle-settings input:disabled { opacity: 0.45; }
 .oracle-settings label:last-child { display: flex; gap: 5px; align-items: center; margin-left: auto; }
 #allowEstimates { margin: 0; accent-color: var(--mint); }
 
@@ -1006,10 +1008,11 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
       </div>
       <div class="oracle-settings">
         <label for="signalBits">Oracle mode</label>
-        <select id="signalBits" title="Auto folds the binary phase polynomial. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction. Phase (full sum) keeps every rotation. Numeric settings limit the older coefficient tables.">
-          <option value="auto" selected>Auto</option>
-          <option value="pfaffian">Spinor Pfaffian</option>
+        <select id="signalBits" title="Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+          <option value="pfaffian" selected>Spinor Pfaffian</option>
+          <option value="auto">Auto</option>
           <option value="phase">Phase (full sum)</option>
+          <option value="bits">Custom bits</option>
           <option value="0">0 bits</option>
           <option value="2">2 bits</option>
           <option value="12">12 bits</option>
@@ -1017,18 +1020,24 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
           <option value="16">16 bits</option>
           <option value="18">18 bits</option>
           <option value="19">19 bits</option>
+          <option value="20">20 bits</option>
           <option value="21">21 bits</option>
           <option value="22">22 bits</option>
           <option value="23">23 bits</option>
           <option value="24">24 bits</option>
+          <option value="25">25 bits</option>
+          <option value="26">26 bits (1 GiB)</option>
         </select>
+        <label for="cutwidthBits">Bits</label>
+        <input id="cutwidthBits" type="number" min="0" max="26" step="1" value="26" inputmode="numeric"
+               title="User-specified cutwidth / table bit budget (0 to 26 bits; 20 bits = 16 MiB, 26 bits = 1 GiB)">
         <label for="candidateMode">Top 16</label>
-        <select id="candidateMode" title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
+        <select id="candidateMode" disabled title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
           <option value="prefix" selected>Sequential prefix mass</option>
           <option value="marginal">Marginalize u → z</option>
           <option value="analytic">Analytic F₂ polarity</option>
         </select>
-        <label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" checked>Allow estimates</label>
+        <label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" checked disabled>Allow estimates</label>
       </div>
     </section>
     <div id="split" role="separator" aria-label="Editor width" tabindex="0" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="56" aria-valuenow="33"></div>
@@ -8131,7 +8140,7 @@ function createWidV7(kernelFactory) {
     return {summary, value, candidates};
   }
 
-  function forcedSpinorProgram(circuit) {
+  function forcedSpinorProgram(circuit, cutwidthBits = 26) {
     const {n, start} = circuit;
     const gates = cancelInverses(n, circuit.gates);
 
@@ -8139,9 +8148,10 @@ function createWidV7(kernelFactory) {
     const exactRing = pfaffianRingProgram({n, gates, start}, "auto");
     if (exactRing) return exactRing;
 
-    // 2. Check un-inflated logical gates with RCM-routed 20-bit joint-phase schedules and polynomial folding
-    //    so multi-stride 20-cycle circuits up through 20-bit cutwidth close 100% EXACTLY (omitted === 0):
-    for (const policy of [20, "pfaffian"]) {
+    // 2. Check un-inflated logical gates with polynomial folding and up to `cutwidthBits` (0..26 bits, up to 1 GiB)
+    //    RCM-routed joint-phase / FWHT cutwidth so circuits within the user's bit budget close 100% EXACTLY (omitted === 0):
+    const policies = cutwidthBits > 0 ? ["pfaffian", cutwidthBits] : ["pfaffian"];
+    for (const policy of policies) {
       try {
         const exactSig = prepareSignals({n, gates, start}, policy, false);
         if (exactSig.summary.omitted === 0) {
@@ -8150,18 +8160,32 @@ function createWidV7(kernelFactory) {
             ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
           });
           const summary = Object.freeze({
-            ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, omitted: 0, estimated: false,
+            ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
           });
-          return {summary, value: prog.value, candidates: (k, lookup = prog.value) => prog.candidates(k, lookup)};
+          const highJoint = exactSig.jointWidth >= 15;
+          const findCandidates = (k, lookup = prog.value) => {
+            if (!highJoint) return prog.candidates(k, lookup);
+            // For large (32 MiB .. 1 GiB) jointPhaseFrame workspaces, seed candidate words via fast 12-bit FWHT
+            // instead of running thousands of full-buffer prefix sweeps, then rank with exact lookup:
+            const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
+            const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
+            return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
+          };
+          return {summary, value: prog.value, candidates: findCandidates};
         }
-      } catch { /* Exceeded budget -> try next tier */ }
+      } catch { /* Exceeded bit budget -> try next tier */ }
     }
 
     // 3. Un-restored dynamic 1D ring routing (`routeRingDynamic`) + 2n-mode Bosonic-Pair Cross-Chord Pfaffian:
     const dyn = routeRingDynamic(n, gates);
     const exactRoutedRing = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "auto");
     if (exactRoutedRing && dyn.at.every((q, p) => q === p)) return exactRoutedRing;
-    return bosonicPairPfaffianProgram(n, dyn.routedGates, start, dyn.at, dyn.site);
+    const bp = bosonicPairPfaffianProgram(n, dyn.routedGates, start, dyn.at, dyn.site);
+    return {
+      summary: Object.freeze({...bp.summary, cutwidthBits}),
+      value: bp.value,
+      candidates: bp.candidates,
+    };
   }
 
   function pfaffianRingProgram(circuit, maxBits) {
@@ -8583,12 +8607,12 @@ function createWidV7(kernelFactory) {
     return {summary, value, candidates};
   }
 
-  function oracleProgram(circuit, maxBits, requireFull, candidateMode) {
+  function oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits = 26) {
     const {n, gates, start} = circuit;
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
       const {n:data, marked, iterations} = amplification;
-      const base = oracleProgram(amplification, maxBits, requireFull, candidateMode), target = base.value(marked);
+      const base = oracleProgram(amplification, maxBits, requireFull, candidateMode, cutwidthBits), target = base.value(marked);
       const summary = Object.freeze({...base.summary, method:"amplification", data,
         marked, iterations, ancillas:n-data, errorBound:Math.min(2, (2*iterations+1)*(base.summary.errorBound || 0))});
       const value = x => x >= bit(data) ? phaseResult(NIL,0) :
@@ -8597,7 +8621,7 @@ function createWidV7(kernelFactory) {
     }
     const grover = groverReader({n, hidden:0}, gates, start);
     if (grover) return {summary:grover.summary, value:grover, candidates:grover.support};
-    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit);
+    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit, cutwidthBits);
     const pfaffian = pfaffianRingProgram(circuit, maxBits);
     if (pfaffian) return pfaffian;
     return signalProgram(circuit, maxBits, requireFull, candidateMode);
@@ -8709,13 +8733,16 @@ function createWidV7(kernelFactory) {
 
   // Explicit queries can start with source alone. The simulator can
   // reuse the parsed gates of compile_qasm without reading its factors.
-  function oracleReader(input, {start = 0n, maxBits = "auto", requireFull = false, bitAgnostic = false, candidateMode} = {}) {
+  function oracleReader(input, {start = 0n, maxBits = "auto", cutwidthBits = 26, requireFull = false, bitAgnostic = false, candidateMode} = {}) {
     if (bitAgnostic) maxBits = "phase";
     if (candidateMode !== undefined && !CANDIDATE_MODES.has(candidateMode)) {
       throw new RangeError("Expected candidateMode to be marginal, prefix or analytic");
     }
+    if (!Number.isInteger(cutwidthBits) || cutwidthBits < 0 || cutwidthBits > 26) {
+      throw new RangeError("Expected cutwidthBits from 0 to 26 bits (up to 1 GiB)");
+    }
     const circuit = oracleInput(input, start, maxBits);
-    const {n} = circuit, {summary, value, candidates} = oracleProgram(circuit, maxBits, requireFull, candidateMode);
+    const {n} = circuit, {summary, value, candidates} = oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits);
     const cache = new Map();
     function at(address) {
       const key = Number.isSafeInteger(address) ? BigInt(address) : address;
@@ -11992,12 +12019,37 @@ h q[23];
     prefix: "sequential prefix mass",
     analytic: "analytic F₂ polarity",
   };
-  $("signalBits").onchange = () => {
+  function readCutwidthBits() {
+    const el = $("cutwidthBits");
+    if (!el) return 26;
+    const raw = Number(el.value.trim());
+    if (!Number.isFinite(raw)) return 26;
+    return Math.max(0, Math.min(26, Math.trunc(raw)));
+  }
+  function syncOracleControls(syncBitsFromPreset = false) {
     const mode = $("signalBits").value;
+    if (syncBitsFromPreset && /^\d+$/.test(mode) && $("cutwidthBits")) {
+      $("cutwidthBits").value = mode;
+    }
     $("allowEstimates").disabled = mode === "phase" || mode === "pfaffian";
     if ($("candidateMode")) $("candidateMode").disabled = mode === "pfaffian";
+    if ($("cutwidthBits")) $("cutwidthBits").disabled = mode === "auto" || mode === "phase";
+  }
+  $("signalBits").onchange = () => {
+    syncOracleControls(true);
     onEdit();
   };
+  if ($("cutwidthBits")) {
+    $("cutwidthBits").oninput = () => {
+      const mode = $("signalBits").value;
+      if (/^\d+$/.test(mode)) $("signalBits").value = "bits";
+      onEdit();
+    };
+    $("cutwidthBits").onchange = () => {
+      $("cutwidthBits").value = String(readCutwidthBits());
+    };
+  }
+  syncOracleControls(false);
   if ($("candidateMode")) $("candidateMode").onchange = onEdit;
   $("allowEstimates").onchange = onEdit;
   basis.onkeydown = event => {
@@ -12122,7 +12174,7 @@ h q[23];
       `Grover · ${summary.data} data qubits · ${summary.ancillas} restored workspace qubits` +
       (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] in |−⟩`) +
       ` · ${summary.marked} marked · ${summary.iterations} iteration(s)` :
-      `Direct read · ${summary.pfaffian ? "spinor Pfaffian" : summary.phase?.tableFree ? "phase polynomial" : summary.active + " active bits"} · all ${summary.rotations} residual rotations retained` +
+      `Direct read · ${summary.pfaffian ? "spinor Pfaffian" + (summary.active ? ` (${summary.active} active bits)` : "") : summary.phase?.tableFree ? "phase polynomial" : summary.active + " active bits"} · all ${summary.rotations} residual rotations retained` +
       (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "") +
       (summary.joint ? ` · ${summary.joint} handled by coherent summation` : "") +
       (summary.baked ? ` · ${summary.baked} handled by Pauli-frame baking` : "") +
@@ -12213,10 +12265,14 @@ h q[23];
   }
   function ensureOracle() {
     const mode = $("signalBits").value;
+    const bits = readCutwidthBits();
     const candidateMode = $("candidateMode")?.value;
+    const maxBits = mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode :
+      (mode === "bits" ? bits : Number(mode));
     return oracleSession ??= createAmplitudeOracle(engine, source.value,
       engine.parseBasis(basis.value.trim()), updateOracle, receive,
-      {maxBits:mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode : Number(mode),
+      {maxBits,
+        ...(mode === "pfaffian" ? {cutwidthBits: bits} : {}),
         requireFull:mode === "phase" || mode === "pfaffian" || !$("allowEstimates").checked,
         ...(candidateMode && mode !== "pfaffian" ? {candidateMode} : {})});
   }
