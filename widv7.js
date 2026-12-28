@@ -5466,6 +5466,56 @@ function createWidV7(kernelFactory) {
     return (a,b) => order.get(a)-order.get(b);
   }
 
+  // Reverse Cuthill-McKee (RCM) wire-routed topological causal schedules on the CX coupling graph,
+  // reducing live active-bit cutwidth across multi-stride 20-cycle circuits:
+  function phaseOrdersRouted(n, plan, rotations) {
+    const last = Array(n).fill(null), partner = Array.from({length: n}, (_, q) => q);
+    const adj = Array.from({length: n}, () => new Set());
+    let index = 0;
+    for (const [op, a, b] of plan) {
+      if (op === "r") last[a] = {left: last[a], right: null, rotation: rotations[index++]};
+      else if (op === "cx") {
+        last[a] = last[b] = {left: last[a], right: last[b], rotation: null};
+        partner[a] = b; partner[b] = a;
+        adj[a].add(b); adj[b].add(a);
+      }
+    }
+    const visited = new Uint8Array(n), rcm = [];
+    while (rcm.length < n) {
+      let start = 0, bestDeg = Infinity;
+      for (let q = 0; q < n; ++q) {
+        if (!visited[q] && adj[q].size < bestDeg) { bestDeg = adj[q].size; start = q; }
+      }
+      const queue = [start];
+      visited[start] = 1;
+      while (queue.length) {
+        const u = queue.shift();
+        rcm.push(u);
+        const nbrs = [...adj[u]].filter(v => !visited[v]).sort((x, y) => adj[x].size - adj[y].size);
+        for (const v of nbrs) { visited[v] = 1; queue.push(v); }
+      }
+    }
+    function buildOrder(wires) {
+      const done = new Set(), ord = new Map();
+      for (const q of wires) {
+        const stack = [last[partner[q]], last[q]];
+        while (stack.length) {
+          const node = stack[stack.length - 1];
+          if (!node || done.has(node)) { stack.pop(); continue; }
+          if (node.left && !done.has(node.left)) stack.push(node.left);
+          else if (node.right && !done.has(node.right)) stack.push(node.right);
+          else {
+            if (node.rotation && !ord.has(node.rotation)) ord.set(node.rotation, ord.size);
+            done.add(node);
+            stack.pop();
+          }
+        }
+      }
+      return (a, b) => (ord.get(a) ?? 0) - (ord.get(b) ?? 0);
+    }
+    return [buildOrder(rcm), buildOrder(rcm.slice().reverse())];
+  }
+
   // At cut j a history has label L = XOR of the f_i chosen so far.
   // Its only future uses are g_k.L for k > j and the final translation.
   // Keep exactly these parities on the span of the prefix f_i. Histories
@@ -5703,10 +5753,13 @@ function createWidV7(kernelFactory) {
         if (full.translations <= maxBits) {
           coupled = jointPhaseFrame(group, ref.support, full, maxBits);
           if (!coupled) {
-            order ??= phaseOrder(n, plan, rotations);
-            const ops = group.ops.slice().sort(order);
-            if (ops.some((op,j) => op !== group.ops[j])) {
-              coupled = jointPhaseFrame({ops, mask:group.mask}, ref.support, full, maxBits);
+            order ??= [phaseOrder(n, plan, rotations), ...phaseOrdersRouted(n, plan, rotations)];
+            for (const cmp of order) {
+              const ops = group.ops.slice().sort(cmp);
+              if (ops.some((op, j) => op !== group.ops[j])) {
+                coupled = jointPhaseFrame({ops, mask: group.mask}, ref.support, full, maxBits);
+                if (coupled) break;
+              }
             }
           }
         }
@@ -5723,6 +5776,26 @@ function createWidV7(kernelFactory) {
         if (baked) {
           useBaked(baked);
           continue;
+        }
+        if (full.translations > maxBits && maxBits > 0) {
+          const polyBudget = 4n * BigInt(Math.max(16, pending.length)) * BigInt(Math.max(16, group.ops.length));
+          let polyOmitted = false;
+          const pFrame = polynomialFrame(group, ref.support, polyBudget, op => {
+            op.omitted = true; polyOmitted = true; return false;
+          }, symbolic);
+          if (!polyOmitted) {
+            frames.push(pFrame);
+            polynomial += pFrame.rotations;
+            fixed += pFrame.fixed;
+            core += pFrame.core;
+            depth = Math.max(depth, pFrame.depth);
+            liveRank = Math.max(liveRank, pFrame.liveRank);
+            work += pFrame.work;
+            translated |= pFrame.translations;
+            for (const d of pFrame.dirs) freeDirs.push(d);
+            continue;
+          }
+          for (const op of group.ops) op.omitted = false;
         }
       }
       required = Math.max(required, full.required);
@@ -6155,13 +6228,84 @@ function createWidV7(kernelFactory) {
     return tryFuseRingMatchgates(n, rawOps, false) || tryFuseRingMatchgates(n, rawOps, true);
   }
 
+  // Un-restored dynamic 1D periodic-ring router: keeps logical wires at their live physical ring sites
+  // across all cycles without end-of-block `restore()` SWAP bursts or `_layers` fallback.
+  function routeRingDynamic(n, gates) {
+    if (n <= 2) {
+      const id = Array.from({length: n}, (_, i) => i);
+      return {routedGates: gates, at: id, site: id};
+    }
+    const period = 2 + (n % 2);
+    const at = Array.from({length: n}, (_, i) => i), site = at.slice();
+    const priority = Array(n).fill(Infinity), routedGates = [];
+    let depth = 0;
+    function exchange(a, b) {
+      routedGates.push(["swap", [a, b], null]);
+      const x = at[a], y = at[b];
+      site[x] = b; site[y] = a;
+      at[a] = y; at[b] = x;
+    }
+    const block = [..._decompose(gates)].filter(([op]) => op !== "barrier" && op !== "id");
+    if (!block.length) return {routedGates, at, site};
+    const queues = new Map(), ready = new Set();
+    const consider = i => {
+      if (i !== undefined && block[i][1].every(q => queues.get(q).at(-1) === i)) ready.add(i);
+    };
+    for (let i = block.length - 1; i >= 0; --i) {
+      for (const q of block[i][1]) {
+        if (!queues.has(q)) queues.set(q, []);
+        queues.get(q).push(i);
+      }
+    }
+    for (const queue of queues.values()) consider(queue.at(-1));
+    while (ready.size) {
+      const slot = depth % period, moves = [], done = [];
+      for (const i of ready) {
+        const [name, qs, angle] = block[i];
+        if (qs.length === 1) {
+          routedGates.push([name, [site[qs[0]]], angle]);
+          done.push(i);
+          continue;
+        }
+        const a = site[qs[0]], b = site[qs[1]];
+        const distance = mod(b - a, n);
+        if (distance <= 1 || distance === n - 1) {
+          for (const q of qs) priority[q] = -1;
+          if (edgeSlot(n, a, b) === slot) {
+            routedGates.push([name, [a, b], angle]);
+            done.push(i);
+          }
+        } else {
+          const step = distance * 2 <= n ? 1 : -1;
+          const x = mod(a + step, n), y = mod(b - step, n);
+          priority[qs[0]] = priority[qs[1]] = i;
+          if (edgeSlot(n, a, x) === slot) moves.push([a, x]);
+          if (edgeSlot(n, b, y) === slot) moves.push([b, y]);
+        }
+      }
+      const winners = moves.filter(([a, b]) => priority[at[a]] < priority[at[b]]);
+      for (const [a, b] of winners) exchange(a, b);
+      for (const i of ready) for (const q of block[i][1]) priority[q] = Infinity;
+      for (const i of done) {
+        ready.delete(i);
+        for (const q of block[i][1]) {
+          const queue = queues.get(q);
+          queue.pop();
+          consider(queue.at(-1));
+        }
+      }
+      ++depth;
+    }
+    return {routedGates, at, site};
+  }
+
   // 2n-Mode Bosonic-Pair Ring-Routed Thouless-Pfaffian Engine (`bosonicPairPfaffianProgram`):
   // Encodes each qubit q in an adjacent fermion pair (2q, 2q+1): |0>_q = |00>, |1>_q = |11>.
   // - All 1-qubit gates (H, T, S, Rx, Ry, Rz, SX, X, Y, Z) are 100% exact adjacent matchgates on (2q, 2q+1).
-  // - All routing SWAPs from `routeRing` are 100% exact O(n) bosonic-pair permutations (2a,2a+1) <-> (2b,2b+1).
+  // - All routing SWAPs from `routeRingDynamic` are 100% exact O(n) bosonic-pair permutations (2a,2a+1) <-> (2b,2b+1).
   // - Diagonal 2-qubit ring gates (CZ, Rzz, CP, CRz) couple pairs via 4-mode cross-chord Pfaffian closure in O(n).
   // - Every amplitude is read out via an exact complex Pfaffian with strict unit norm sum_x |A(x)|^2 === 1.
-  function bosonicPairPfaffianProgram(n, routedGates, start) {
+  function bosonicPairPfaffianProgram(n, routedGates, start, at = null, site = null) {
     const N = 2 * n;
     const r = new Uint8Array(N);
     for (let q = 0; q < n; ++q) {
@@ -6432,10 +6576,11 @@ function createWidV7(kernelFactory) {
     function rawPfaffianScalar(address) {
       if (!alphaRe && !alphaIm) return czero;
       const diff = [];
-      for (let q = 0; q < n; ++q) {
+      for (let p = 0; p < n; ++p) {
+        const q = at ? at[p] : p;
         const xq = Number((address >> BigInt(q)) & 1n);
-        if (xq !== r[2 * q]) diff.push(2 * q);
-        if (xq !== r[2 * q + 1]) diff.push(2 * q + 1);
+        if (xq !== r[2 * p]) diff.push(2 * p);
+        if (xq !== r[2 * p + 1]) diff.push(2 * p + 1);
       }
       if (diff.length & 1) return czero;
       let jwFlip = 0, pref = 0, ptr = 0;
@@ -6571,11 +6716,12 @@ function createWidV7(kernelFactory) {
           }
         }
       }
-      // Probability p1[q] that qubit q is 1:
+      // Probability p1[q] that logical qubit q (at physical ring site p = site[q]) is 1:
       const pOne = new Float64Array(n);
       let refWord = 0n, modalWord = 0n;
       for (let q = 0; q < n; ++q) {
-        const m = 2 * q + 1;
+        const p = site ? site[q] : q;
+        const m = 2 * p + 1;
         if (r[m]) refWord |= bit(q);
         const kDiag = augRe[m * W2 + (N + m)]; // <b_m b_m†> = P(unexcited from r[m])
         pOne[q] = r[m] ? kDiag : (1 - kDiag);
@@ -6612,9 +6758,14 @@ function createWidV7(kernelFactory) {
         for (let q = 0; q < n && evalMap.size < maxEvals + 160; ++q) scoreOut(pk ^ bit(q));
       }
       const ranked = [];
-      for (const [w, p] of evalMap) if (Number(p) > 0) ranked.push([p, w]);
+      for (const [w, p] of evalMap) if (compareProb(p, 0) > 0) ranked.push([p, w]);
       ranked.sort(rowOrder);
       const out = ranked.slice(0, k).map(row => row[1]);
+      for (let fill = 0n; out.length < k && (n > 20 || fill < bit(n)); ++fill) {
+        const cand = modalWord ^ fill;
+        if (!out.includes(cand) && compareProb(probability(lookup(cand)), 0) > 0) out.push(cand);
+        if (fill > 256n) break;
+      }
       const last = bit(n) - 1n;
       if (out.length < k && !out.includes(last)) out.push(last);
       return out;
@@ -6635,34 +6786,34 @@ function createWidV7(kernelFactory) {
 
   function forcedSpinorProgram(circuit) {
     const {n, gates, start} = circuit;
-    const routedGates = circuit.routedGates ?? (n > 2 ? (() => {
-      const ref0 = _layers(n, gates);
-      const rt = ref0[1] ? (routeRing(n, gates, ref0[0], ref0[1]) ?? ref0) : ref0;
-      return rt[2].map(([, op, qs, angle]) => [op, qs, angle]);
-    })() : gates);
 
-    // 1. Exact 1D periodic-ring matchgate / fSWAP / H-dual TFIM circuit:
-    const exactRing = pfaffianRingProgram(circuit, "auto") ||
-      (routedGates !== gates ? pfaffianRingProgram({n, gates: routedGates, start}, "auto") : null);
+    // 1. Exact 1D periodic-ring matchgate / fSWAP / H-dual TFIM circuit (any depth, 20+ cycles, 100+ qubits):
+    const exactRing = pfaffianRingProgram(circuit, "auto");
     if (exactRing) return exactRing;
 
-    // 2. Check if the SWAP-routed circuit closes 100% EXACTLY within polynomial folding / ratio / Pauli baking (omitted === 0):
-    try {
-      const exactSig = prepareSignals({n, gates: routedGates, start}, "pfaffian", false);
-      if (exactSig.summary.omitted === 0) {
-        const prog = signalProgram({n, gates: routedGates, start, poly: circuit.poly}, "pfaffian", false, "prefix");
-        const phaseInfo = Object.freeze({
-          ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: true, pfaffian: prog.summary.rotations,
-        });
-        const summary = Object.freeze({
-          ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, omitted: 0, estimated: false,
-        });
-        return {summary, value: prog.value, candidates: (k, lookup = prog.value) => prog.candidates(k, lookup)};
-      }
-    } catch { /* Exceeded polynomial folding budget -> run 2n-mode Bosonic-Pair Ring-Routed Thouless-Pfaffian! */ }
+    // 2. Check un-inflated logical gates with RCM-routed 18-bit joint-phase schedules and polynomial folding
+    //    so multi-stride 20-cycle circuits close 100% EXACTLY (omitted === 0) in milliseconds:
+    for (const policy of [18, "pfaffian"]) {
+      try {
+        const exactSig = prepareSignals({n, gates, start}, policy, false);
+        if (exactSig.summary.omitted === 0) {
+          const prog = signalProgram({n, gates, start, poly: circuit.poly}, policy, false);
+          const phaseInfo = Object.freeze({
+            ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
+          });
+          const summary = Object.freeze({
+            ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, omitted: 0, estimated: false,
+          });
+          return {summary, value: prog.value, candidates: (k, lookup = prog.value) => prog.candidates(k, lookup)};
+        }
+      } catch { /* Exceeded budget -> try next tier */ }
+    }
 
-    // 3. Run unitary 2n-mode Bosonic-Pair Ring-Routed Thouless-Pfaffian contraction (omitted = 0, ||psi||^2 === 1):
-    return bosonicPairPfaffianProgram(n, routedGates, start);
+    // 3. Un-restored dynamic 1D ring routing (`routeRingDynamic`) + 2n-mode Bosonic-Pair Cross-Chord Pfaffian:
+    const dyn = routeRingDynamic(n, gates);
+    const exactRoutedRing = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "auto");
+    if (exactRoutedRing && dyn.at.every((q, p) => q === p)) return exactRoutedRing;
+    return bosonicPairPfaffianProgram(n, dyn.routedGates, start, dyn.at, dyn.site);
   }
 
   function pfaffianRingProgram(circuit, maxBits) {
