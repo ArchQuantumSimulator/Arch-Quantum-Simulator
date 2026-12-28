@@ -6737,10 +6737,10 @@ function createWidV7(kernelFactory) {
         for (const v of nbrs) { visited[v] = 1; queue.push(v); }
       }
     }
-    function buildOrder(wires) {
+    function buildOrder(wires, withPartner) {
       const done = new Set(), ord = new Map();
       for (const q of wires) {
-        const stack = [last[partner[q]], last[q]];
+        const stack = withPartner ? [last[partner[q]], last[q]] : [last[q]];
         while (stack.length) {
           const node = stack[stack.length - 1];
           if (!node || done.has(node)) { stack.pop(); continue; }
@@ -6755,7 +6755,8 @@ function createWidV7(kernelFactory) {
       }
       return (a, b) => (ord.get(a) ?? 0) - (ord.get(b) ?? 0);
     }
-    return [buildOrder(rcm), buildOrder(rcm.slice().reverse())];
+    const rev = rcm.slice().reverse();
+    return [buildOrder(rcm, false), buildOrder(rcm, true), buildOrder(rev, false), buildOrder(rev, true)];
   }
 
   // At cut j a history has label L = XOR of the f_i chosen so far.
@@ -8165,8 +8166,10 @@ function createWidV7(kernelFactory) {
           const highJoint = exactSig.jointWidth >= 15;
           const findCandidates = (k, lookup = prog.value) => {
             if (!highJoint) return prog.candidates(k, lookup);
-            // For large (32 MiB .. 1 GiB) jointPhaseFrame workspaces, seed candidate words via fast 12-bit FWHT
-            // instead of running thousands of full-buffer prefix sweeps, then rank with exact lookup:
+            if (exactSig.jointWidth >= 20) {
+              // Stream large (16 MiB .. 1 GiB) jointPhaseFrame evaluations once per row instead of pre-sweeping twice:
+              return signalProgram({n, gates, start}, 14, false).candidates(k);
+            }
             const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
             const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
             return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
