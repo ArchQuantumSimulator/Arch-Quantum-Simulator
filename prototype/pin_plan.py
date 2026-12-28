@@ -265,8 +265,11 @@ def _sum_branch(bit, inputs, dest):
         if acc is None:
             acc = [a[i] for i in indices]
         else:
-            acc = [z * a[i] for z, i in zip(acc, indices)]
-    dest.values = [x + y for x, y in zip(acc[::2], acc[1::2])]
+            # Summing Hadamard pairs creates many exact zeros. Keep them
+            # without allocating a fresh four-coefficient product for each.
+            zero = type(acc[0])()
+            acc = [z * a[i] if z and a[i] else zero for z, i in zip(acc, indices)]
+    dest.values = [x + y if x and y else (x or y) for x, y in zip(acc[::2], acc[1::2])]
 
 
 class FeedbackPlan:

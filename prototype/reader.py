@@ -11,12 +11,6 @@ from functools import cached_property
 from itertools import groupby
 from math import ldexp
 from pathlib import Path
-from time import monotonic
-
-if __package__:
-    from .pin_plan import FeedbackPlan, PinPlan, UnsupportedPlan, _walsh
-else:
-    from pin_plan import FeedbackPlan, PinPlan, UnsupportedPlan, _walsh
 
 # When imported from the repository root, V6's numbers.py shadows the
 # standard library module used by decimal.
@@ -28,6 +22,13 @@ if "numbers" not in sys.modules and Path("numbers.py").is_file():
     finally:
         sys.path.pop(0)
 from decimal import Decimal, localcontext, MIN_EMIN, MAX_EMAX
+
+if __package__:
+    from .path_plan import PathPlan
+    from .bond_plan import BondPlan
+else:
+    from path_plan import PathPlan
+    from bond_plan import BondPlan
 
 SNAPSHOT = "a2d4cabe6925ace8c514116a58aa722e151f8573bc1c7f76cc0f85b7e2ac6521"
 
@@ -206,14 +207,7 @@ return eval_word, candidates_for_poly
     top.body = (body[:at["active_dicts"]] + setup + body[at["decoded"] + 1:at["vis_mask"] + 1]
                 + body[at["u_base"]:fallback]
                 + body[at["factor_u_masks"]:at["rows"]] + [search, result])
-    # Let checked readers request a cut before building a large product,
-    # including two-factor buckets that the archived policy never pins.
-    event, = (node for node in ast.walk(top) if isinstance(node, ast.If)
-              and ast.unparse(node.test) == "est_terms > 262144 and len(with_u) > 2")
-    extra = ast.parse("_expensive_product(est_terms, with_u)", mode="eval").body
-    event.test = ast.copy_location(ast.BoolOp(ast.Or(), [event.test, extra]), event.test)
-    ast.fix_missing_locations(event)
-    namespace = dict(vars(module), _expensive_product=lambda size, group: False,
+    namespace = dict(vars(module),
                      _z_mag=_PinMagnitude, _project_factors=_project_factors,
                      _contract_small=_contract_small)
     # Preserve the prototype's compiler flags, including future annotations.
@@ -224,285 +218,6 @@ return eval_word, candidates_for_poly
 
 
 wid, bind = load_snapshot()
-
-
-def forced_negative(factor, bit):
-    """Return the only viable sign of u, or None if both are possible.
-
-    In F = A + u B the restriction F(+1) vanishes iff A = -B, and
-    F(-1) vanishes iff A = B. Check one pair first to cheaply rule out
-    most factors. Confirm the full identity in the prototype's integer
-    coefficient ring. A small floating-point magnitude is never a proof.
-    """
-    mask, value = next(iter(factor.items()))
-    other = factor.get(mask ^ bit)
-    if other == value:
-        negative = False
-    elif other == -value:
-        negative = True
-    else:
-        return None
-    if not wid._fix(factor, bit, 0, not negative):
-        return negative
-    return None
-
-
-def _dense_product(left, right, bit, report):
-    """Use XOR convolution only when many products share each output mask."""
-    # Table indices are coordinates in the span of the two supports. A
-    # high wire number alone must never increase the allocation.
-    limit = min(16384, len(left) * len(right) // 16)
-    basis = {}
-    for factor in (left, right):
-        for mask in factor:
-            while mask:
-                pivot = mask.bit_length()
-                if pivot not in basis:
-                    basis[pivot] = mask
-                    if 1 << len(basis) > limit:
-                        return None
-                    break
-                mask ^= basis[pivot]
-    masks = [0]
-    for row in basis.values():
-        masks += [mask ^ row for mask in masks]
-    a = [left.get(m, wid._ZERO) for m in masks]
-    b = [right.get(m, wid._ZERO) for m in masks]
-    _walsh(a)
-    _walsh(b)
-    for i in range(len(a)):
-        if report and i % 16 == 0:
-            report(i, len(a))
-        a[i] = a[i] * b[i]
-    del b
-    _walsh(a)
-    # H² = 2^rank I. Division here is exact for all four integer components.
-    rank = len(basis)
-    return {m: wid._Z(v.a >> rank, v.b >> rank, v.c >> rank, v.d >> rank)
-            for m, v in zip(masks, a) if not m & bit and v}
-
-
-def _even_product(left, right, bit, report=None):
-    """Compute exactly the terms that survive summation over this sign."""
-    if len(left) < len(right):
-        left, right = right, left
-    if len(right) >= 16 and len(left) * len(right) >= 4096:
-        # Transform overhead is worthwhile for large integer coefficients.
-        if any(max(v.a.bit_length(), v.b.bit_length(), v.c.bit_length(), v.d.bit_length()) >= 2048
-               for v in (next(iter(left.values())), next(iter(right.values())))):
-            dense = _dense_product(left, right, bit, report)
-            if dense is not None:
-                return dense
-    halves = ([], [])
-    for mask, value in right.items():
-        halves[bool(mask & bit)].append((mask, value))
-    result = {}
-    for i, (a, u) in enumerate(left.items()):
-        if report and i % 8 == 0:
-            report(i, len(left))
-        # Opposite parities give an odd term, which eval_word discards.
-        for b, v in halves[bool(a & bit)]:
-            mask = a ^ b
-            value = u * v
-            if mask in result:
-                value = result[mask] + value
-            if value:
-                result[mask] = value
-            else:
-                result.pop(mask, None)
-    return result
-
-
-class _Solved(Exception):
-    """Leave eval_word before it discards a branch or applies norm correction."""
-
-
-def _cut_branches(path):
-    """List the live assignments to a short prefix of eval_word's pin events."""
-    choices = [0]
-    for bit, negative, forced in path:
-        # The prototype followed choices[0]. Its proof that the opposite
-        # sign vanishes applies only under that specific earlier assignment.
-        preferred = bit if negative else 0
-        choices = ([m | preferred for m in choices] +
-                   [m | (preferred ^ bit) for m in choices[int(forced):]])
-    return choices
-
-
-class BrowserSolver:
-    """Send the source polynomial once. Never round masks via JS Number."""
-
-    def __init__(self, solve):
-        self.solve = solve
-        self.source = None
-
-    def __call__(self, poly, x, cut):
-        payload = ""
-        if self.source is not poly:
-            payload = json.dumps([poly.n, poly.hidden, poly.power,
-                                  [[(c, hex(m)) for c, m in f] for f in poly.factors]])
-            self.source = poly
-        result = self.solve(payload, str(x), cut["index"], cut["preferred"], cut["branches"] == 1)
-        if result:
-            return wid._DecimalAmplitude(*map(Decimal, json.loads(result)))
-
-
-def _expensive_product(size, group):
-    """Estimate coefficient work before multiplying a checked bucket."""
-    if len(group) < 2 or size <= 256:
-        return False
-    # A single coefficient samples each factor without scanning its table.
-    # Give small integers more room, but also bound two-factor products.
-    bits = 1
-    for factor in group:
-        z = next(iter(factor.values()))
-        bits = max(bits, z.a.bit_length(), z.b.bit_length(), z.c.bit_length(), z.d.bit_length())
-    return size * bits > 1 << 18
-
-
-class PinGuard:
-    """Supply checked signs to the snapshot's eval_word, local to one reader."""
-
-    max_cuts = 3  # At most eight assignments, with a shared work budget.
-
-    def __init__(self, evaluate, n, progress=None, solver=None):
-        self.n = n
-        code = evaluate.__code__
-        cells = dict(zip(code.co_freevars, evaluate.__closure__))
-        self.progress = progress
-        self.original = evaluate
-        self.poly = cells["poly"].cell_contents
-        self.solver = solver
-        self.feedback = None
-        self.rejected = set()
-        self.total = sum(len(bits) for bits, _ in cells["components"].cell_contents)
-        self.remaining = self.index = None
-        self.base = cells["u_base"].cell_contents
-        self.signs = cells["u_base"] = types.CellType(self.base)
-        self.components = {}
-        cells["comp_cache"] = types.CellType(self.components)
-        # Only eval_word sees these hooks. The original module and function
-        # remain usable, including by another reader in this interpreter.
-        namespace = dict(evaluate.__globals__, _expensive_product=_expensive_product,
-                         _take_bucket=self.take, _product=self.product, print=self.pin)
-        self.evaluate = types.FunctionType(code, namespace, closure=tuple(cells.values()))
-        try:
-            self.plan = PinPlan(evaluate, wid, _BucketIndex, progress)
-        except UnsupportedPlan:
-            self.plan = None
-
-    def take(self, remaining, buckets):
-        # eval_word starts a new set per component. It only appends to the
-        # returned rest list, so the surviving factors need no rescanning.
-        if remaining is not self.remaining:
-            self.remaining = remaining
-            self.index = _BucketIndex(wid._scope(remaining))
-        index = self.index
-        for factor in buckets[len(index.factors):]:
-            index.add(factor)
-        # Match _take_bucket(sorted(remaining), buckets) on both wasm32 and desktop.
-        bit = self.bit = min(remaining, key=index.cost)
-        self.bucket = index.remove(bit)
-        self.done += 1
-        self.report()
-        return bit, self.bucket, list(index.factors.values())
-
-    def report(self, *product):
-        if self.progress and monotonic() >= self.next_update:
-            self.progress(self.done - 1, self.total, self.pins, *product)
-            self.next_update = monotonic() + 0.25
-
-    def product(self, left, right):
-        if len(left) == 1 and left.get(0) == wid._ONE:
-            return right
-        if right is self.bucket[-1]:
-            report = self.report if self.progress and len(left) * len(right) >= 4096 else None
-            return _even_product(left, right, self.bit, report)
-        return wid._product(left, right)
-
-    def pin(self, event, bit, size, count):
-        # The snapshot emits this event immediately before reading u_base.
-        if event != "pin" or count != len(self.bucket):
-            raise RuntimeError("Unexpected prototype pin event")
-        self.pins += 1
-        forced = {sign for factor in self.bucket
-                  if (sign := forced_negative(factor, bit)) is not None}
-        if self.pins <= self.max_cuts and len(forced) < 2:
-            negative = next(iter(forced), bool(self.base & bit))
-            self.path.append((bit, negative, bool(forced)))
-            result = self.solve(self.x)
-            if result is not None:
-                raise _Solved(result)
-        if len(forced) != 1:
-            # Two opposite requirements kill both branches. Let eval_word
-            # report the zero. With no requirement keep its preferred sign.
-            if forced:
-                self.conflicts += 1
-            return
-        self.forced += 1
-        negative = forced.pop()
-        if negative != bool(self.base & bit):
-            self.changes.append([bit.bit_length() - self.n - 2, -1 if negative else 1])
-            self.signs.cell_contents = self.base ^ bit
-
-    def solve(self, x):
-        """Retry from the unpinned factors, never from a normalized estimate."""
-        indices = [b.bit_length() - self.n - 2 for b, _, _ in self.path]
-        choices = _cut_branches(self.path)
-        cut = dict(index=indices[0], indices=indices, preferred=-1 if self.path[0][1] else 1,
-                   branches=len(choices), hidden=self.poly.hidden)
-        if self.solver and len(indices) == 1:
-            value = self.solver(self.poly, x, cut)
-            if value is not None:
-                cut["solver"] = "equation"
-                return value, dict(pins=0, forced=0, conflicts=0, changes=[], feedback=cut)
-        mask = wid._scope(b for b, _, _ in self.path)
-        if mask in self.rejected:
-            return None
-        try:
-            if self.feedback is None or self.feedback.mask != mask:
-                self.feedback = FeedbackPlan(self.original, wid, mask, self.progress)
-        except UnsupportedPlan:
-            self.rejected.add(mask)
-            return None
-        value = self.feedback.read(x, choices)
-        cut["solver"] = "python"
-        return value, dict(pins=0, forced=0, conflicts=0, changes=[], feedback=cut)
-
-    def read(self, x):
-        self.x = x
-        self.path = []
-        if self.plan is not None:
-            for bit, pivot, _, _ in self.plan.stages:
-                if pivot:
-                    continue
-                self.path.append((bit, bool(self.plan.fixed & bit), False))
-                result = self.solve(x)
-                if result is not None:
-                    return result
-                if len(self.path) == self.max_cuts:
-                    break
-            try:
-                return self.plan.read(x)
-            except UnsupportedPlan:
-                # A projection may vanish for this particular address.
-                # Let the original evaluator resolve any forced signs.
-                self.path = []
-        self.signs.cell_contents = self.base
-        self.next_update = self.done = 0
-        self.pins = self.forced = self.conflicts = 0
-        self.changes = []
-        try:
-            value = self.evaluate(x)
-            return value, dict(pins=self.pins, forced=self.forced, conflicts=self.conflicts,
-                               changes=self.changes)
-        except _Solved as solved:
-            return solved.args[0]
-        finally:
-            self.bucket = self.remaining = self.index = None
-            # A cache hit would omit the earlier sign decisions from this
-            # address's diagnostics. Reader caches complete annotated rows.
-            self.components.clear()
 
 
 def _cancel_inverses(n, gates):
@@ -533,24 +248,6 @@ def _cancel_inverses(n, gates):
         for q in qs:
             stacks[q].append(i)
     return [g for i, g in enumerate(gates) if i not in removed] if removed else gates
-
-
-def _defer_h(gates):
-    """Move H through RX/RZ by exchanging their axes, flushing before other gates."""
-    pending, out = set(), []
-    for op, wires, angle in gates:
-        if op == "h":
-            pending.symmetric_difference_update(wires)
-        elif op in ("rx", "rz") and wires[0] in pending:
-            out.append(("rz" if op == "rx" else "rx", wires, angle))
-        else:
-            for q in wires:
-                if q in pending:
-                    out.append(("h", (q,), None))
-                    pending.remove(q)
-            out.append((op, wires, angle))
-    out.extend(("h", (q,), None) for q in sorted(pending))
-    return out
 
 
 def _sparse_signed(gates, start, max_states=16384, max_work=1 << 25):
@@ -596,36 +293,119 @@ def _sparse_signed(gates, start, max_states=16384, max_work=1 << 25):
     return state, power
 
 
+def _single_layer(gates, start):
+    """Return a signed numerator lookup when each output has at most one path."""
+    fixed, sign, mixed = start, 1, 0
+    suffix = []
+    for op, qs, _ in gates:
+        if op in ("id", "barrier"):
+            continue
+        if op == "h":
+            bit = 1 << qs[0]
+            if suffix or mixed & bit:
+                return None
+            mixed |= bit
+            continue
+        if op not in ("x", "cx", "ccx", "z", "cz", "ccz"):
+            return None
+        phase = op.endswith("z")
+        mask = sum(1 << q for q in (qs if phase else qs[:-1]))
+        target = 0 if phase else 1 << qs[-1]
+        if mixed:
+            suffix.append((mask, target))
+        elif fixed & mask == mask:
+            fixed ^= target
+            if phase:
+                sign = -sign
+
+    suffix.reverse()  # Each signed gate is its own inverse.
+    def lookup(x):
+        value = sign
+        for mask, target in suffix:
+            if x & mask == mask:
+                x ^= target
+                if not target:
+                    value = -value
+        if (x ^ fixed) & ~mixed:
+            return 0
+        return -value if (x & fixed & mixed).bit_count() % 2 else value
+
+    return lookup, mixed.bit_count()
+
+
+def _exact_path(z, power):
+    """Convert a + b√2 + i(c + d√2) to the inspector's eighth-root basis."""
+    a, b, c, d = z.a, z.b, z.c, z.d
+    common = abs(a) | abs(b) | abs(c) | abs(d)
+    if not common:
+        return dict(numerator="0", power=0)
+    shift = (common & -common).bit_length() - 1
+    a, b, c, d = a >> shift, b >> shift, c >> shift, d >> shift
+    power -= 2 * shift
+    if not (a & 1 or c & 1):
+        a, b, c, d = b, a // 2, d, c // 2
+        power -= 1
+    if not (b or c or d):
+        return dict(numerator=str(a), power=power)
+    return dict(coefficients=list(map(str, (a, b + d, c, d - b))), power=power)
+
+
+def _path_value(z, denom, power):
+    """Round only after summation. Rationalize near-cancelling surds."""
+    root = Decimal(2).sqrt()
+
+    def surd(a, b):
+        if a * b < 0:
+            return Decimal(a*a - 2*b*b) / (a - root*b)
+        return a + root*b if b else Decimal(a)
+
+    scale = surd(denom.a, denom.b) * (Decimal(2) ** power)
+    factor = scale.sqrt()
+    real, imag = surd(z.a, z.b), surd(z.c, z.d)
+    amp = wid._DecimalAmplitude(real / factor if real else Decimal(0),
+                                imag / factor if imag else Decimal(0))
+    return amp, (real*real + imag*imag) / scale if z else Decimal(0)
+
+
 class Reader:
-    def __init__(self, source, start=0, wrapper=None, raw=False, progress=None, solver=None):
-        self.ring = wid.compile_qasm(source, int(start))
-        poly = self.ring.read()
-        self.n = poly.n
-        self.guard = None
-        self.sparse = None
-        if not raw and not wrapper:
-            n, gates = wid._parse(source)
-            reduced = _cancel_inverses(n, gates)
-            if reduced is not gates or any(op in ("ccx", "ccz") for op, _, _ in gates):
-                self.sparse = _sparse_signed(reduced, int(start))
-            if self.sparse is None and reduced is not gates:
-                folded = wid._polynomial(n, wid._layers(n, _defer_h(reduced))[2], int(start))
-                if folded.hidden < poly.hidden:
-                    poly = folded
-        if self.sparse is None:
-            self.evaluate, self._candidates = bind(poly)
-            if not raw:
-                self.guard = PinGuard(self.evaluate, self.n, progress, solver)
+    def __init__(self, source, start=0, wrapper=None, raw=False, progress=None, bond_kernel=None):
+        self.n, self.gates = wid._parse(source)
+        self.start = int(start)
+        if self.start < 0 or self.start.bit_length() > self.n:
+            raise ValueError(f"Expected an unsigned {self.n}-bit input")
         self.cache = {}
         self.wrapper = wrapper
         self.width = wrapper["width"] if wrapper else self.n
+        self.raw = raw
+        self.single = self.path = None
+        if raw:
+            self.evaluate, self._candidates = bind(self.ring.read())
+        else:
+            self.reduced = _cancel_inverses(self.n, self.gates)
+            self.single = _single_layer(self.reduced, self.start)
+            if not self.single:
+                args = wid, self.n, self.reduced, self.start, progress
+                self.path = BondPlan.prepare(*args, bond_kernel) or PathPlan(*args)
+
+    @cached_property
+    def ring(self):
+        # Direct addresses need neither an expanded ring schedule nor the
+        # Walsh polynomial. Retain the original ordering for raw reads.
+        depth, swaps, schedule = wid._layers(self.n, self.gates)
+        return wid.LayeredRing(depth, swaps, wid._polynomial(self.n, schedule, self.start))
 
     @cached_property
     def candidates(self):
-        if self.sparse is not None:
-            state, _ = self.sparse
-            return tuple(sorted(state, key=lambda x: (-abs(state[x]), x))[:16])
-        return self._candidates()
+        # Only the no-address CLI needs to choose addresses. Candidate
+        # selection never supplies an amplitude to a fixed-address query.
+        if self.raw:
+            return self._candidates()
+        if self.single and self.single[1] <= 14:
+            sparse = _sparse_signed(self.reduced, self.start)
+            if sparse is not None:
+                state, _ = sparse
+                return tuple(sorted(state, key=lambda x: (-abs(state[x]), x))[:16])
+        return bind(self.ring.read())[1]()
 
     def read(self, address):
         x = int(address)
@@ -639,38 +419,39 @@ class Reader:
         if x not in self.cache:
             with localcontext() as ctx:
                 ctx.Emin, ctx.Emax = MIN_EMIN, MAX_EMAX
-                if self.sparse is not None:
-                    state, power = self.sparse
-                    num = state.get(x, 0)
-                    if num:
-                        shift = (num & -num).bit_length() - 1
-                        num >>= shift
-                        power -= 2 * shift
-                    else:
-                        power = 0
-                    scale = Decimal(2) ** power
-                    amp = Decimal(num) / scale.sqrt()
-                    probability = Decimal(num*num) / scale
-                    diagnostics = dict(pins=0, forced=0, conflicts=0, changes=[],
-                                       exact=dict(numerator=str(num), power=power))
-                elif self.guard:
-                    amp, diagnostics = self.guard.read(x)
-                else:
+                diagnostics = dict(pins=0, forced=0, conflicts=0, changes=[])
+                if self.raw:
                     with redirect_stdout(io.StringIO()) as log:
                         amp = self.evaluate(x)
                     diagnostics = dict(pins=sum(line.startswith("pin ") for line in log.getvalue().splitlines()),
                                        raw=True)
-                if self.sparse is None:
                     probability = amp.real * amp.real + amp.imag * amp.imag
-                row = [(probability, x, amp)]
-                self.cache[x] = dict(
-                    parts=[str(amp.real), str(amp.imag)],
-                    short=next(wid._amplitude_rows(self.ring, row, 10)),
-                    full=next(wid._amplitude_rows(self.ring, row, 17)),
-                    **diagnostics,
-                )
-        return self.cache[x]
+                elif isinstance(self.path, BondPlan):
+                    amp = self.path.read(x)
+                    probability = amp.real * amp.real + amp.imag * amp.imag
+                    diagnostics["path"] = dict(hidden=self.path.hidden, width=self.path.width,
+                                               cuts=self.path.cuts, blocks=len(self.path.leaves))
+                else:
+                    if self.path:
+                        z = self.path.read(x)
+                        denom, power = self.path.denom, self.path.power
+                        diagnostics["path"] = dict(hidden=self.path.hidden, width=self.path.width,
+                                                   cuts=self.path.cuts, quadratic=len(self.path.quadratic))
+                    else:
+                        lookup, power = self.single
+                        z, denom = wid._Z(lookup(x)), wid._ONE
+                        diagnostics["path"] = dict(hidden=0, width=0)
+                    if self.single or self.path.exact:
+                        diagnostics["exact"] = _exact_path(z, power)
+                    amp, probability = _path_value(z, denom, power)
 
+                def format_row(precision):
+                    return (str(x), f"{x:0{self.n}b}", f"{amp.real:.{precision}g}{amp.imag:+.{precision}g}i",
+                            f"{probability:.{precision}g}")
+
+                self.cache[x] = dict(parts=[str(amp.real), str(amp.imag)],
+                                     short=format_row(10), full=format_row(17), **diagnostics)
+        return self.cache[x]
 
     def _wrapped(self, x):
         """Only for Arch exports whose full gate sequence was verified by Arch."""
@@ -702,7 +483,9 @@ class Reader:
                 return [str(x), f"{x:0{self.width}b}", f"{real:.{precision}g}{imag:+.{precision}g}i",
                         f"{real*real+imag*imag:.{precision}g}"]
 
-            return dict(short=format_row(10), full=format_row(17), raw=self.guard is None, **stats)
+            if not self.raw:
+                stats["path"] = dict(wrapped=True)
+            return dict(short=format_row(10), full=format_row(17), raw=self.raw, **stats)
 
 
 def main():
@@ -723,8 +506,7 @@ def main():
         if args.json:
             print(json.dumps(record), flush=True)
         else:
-            method = ("Exact sparse simulation" if "exact" in record else
-                      "Full contraction" if "feedback" in record else "Prototype estimate")
+            method = "Prototype estimate" if args.raw else "Full path sum"
             print(*record["full"], record["pins"], record.get("forced", ""),
                   len(record.get("changes", [])) if not args.raw else "", method, sep="\t", flush=True)
 
