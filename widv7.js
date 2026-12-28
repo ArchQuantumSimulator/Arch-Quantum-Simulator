@@ -6906,9 +6906,9 @@ function createWidV7(kernelFactory) {
     const exactRing = pfaffianRingProgram({n, gates, start}, "auto");
     if (exactRing) return exactRing;
 
-    // 2. Check un-inflated logical gates with RCM-routed 20-bit joint-phase schedules and polynomial folding
-    //    so multi-stride 20-cycle circuits up through 20-bit cutwidth close 100% EXACTLY (omitted === 0):
-    for (const policy of [20, "pfaffian"]) {
+    // 2. Check un-inflated logical gates up to the full 26-bit (1 GiB) RCM-routed joint-phase / FWHT cutwidth
+    //    and polynomial folding so multi-stride 20-cycle circuits up to 26-bit cutwidth close 100% EXACTLY (omitted === 0):
+    for (const policy of ["pfaffian", 26]) {
       try {
         const exactSig = prepareSignals({n, gates, start}, policy, false);
         if (exactSig.summary.omitted === 0) {
@@ -6919,9 +6919,18 @@ function createWidV7(kernelFactory) {
           const summary = Object.freeze({
             ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, omitted: 0, estimated: false,
           });
-          return {summary, value: prog.value, candidates: (k, lookup = prog.value) => prog.candidates(k, lookup)};
+          const highJoint = exactSig.jointWidth >= 15;
+          const findCandidates = (k, lookup = prog.value) => {
+            if (!highJoint) return prog.candidates(k, lookup);
+            // For large (32 MiB .. 1 GiB) jointPhaseFrame workspaces, seed candidate words via fast 12-bit FWHT
+            // instead of running thousands of full-buffer prefix sweeps, then rank with exact 26-bit lookup:
+            const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
+            const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
+            return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
+          };
+          return {summary, value: prog.value, candidates: findCandidates};
         }
-      } catch { /* Exceeded budget -> try next tier */ }
+      } catch { /* Exceeded 1 GiB budget -> try next tier */ }
     }
 
     // 3. Un-restored dynamic 1D ring routing (`routeRingDynamic`) + 2n-mode Bosonic-Pair Cross-Chord Pfaffian:
