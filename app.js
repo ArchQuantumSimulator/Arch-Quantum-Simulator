@@ -860,7 +860,7 @@ h q[23];
       engine.parseBasis(basis.value.trim()), updateOracle, receive,
       {maxBits:mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode : Number(mode),
         requireFull:mode === "phase" || mode === "pfaffian" || !$("allowEstimates").checked,
-        ...(candidateMode ? {candidateMode} : {})});
+        ...(candidateMode && mode !== "pfaffian" ? {candidateMode} : {})});
   }
   function queryOracle(words, mode = "manual") {
     try {

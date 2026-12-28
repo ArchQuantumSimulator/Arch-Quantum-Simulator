@@ -5904,7 +5904,7 @@ function createWidV7(kernelFactory) {
     }
     function candidates(k, lookup = value) {
       if (!k) return [];
-      if (!frames.length && !candidateMode) return signalCandidates(ref, candidateTables, n, k, freeDirs);
+      if (!frames.length) return signalCandidates(ref, candidateTables, n, k, freeDirs);
       const words = polynomialCandidates(activeCandMode, circuit, ref, tables, frames, groups, n, k, workspace);
       return words.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(row => row[1]);
     }
