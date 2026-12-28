@@ -5752,13 +5752,18 @@ function createWidV7(kernelFactory) {
         let coupled;
         if (full.translations <= maxBits) {
           coupled = jointPhaseFrame(group, ref.support, full, maxBits);
-          if (!coupled) {
+          if (!coupled || coupled.width > 8) {
             order ??= [phaseOrder(n, plan, rotations), ...phaseOrdersRouted(n, plan, rotations)];
             for (const cmp of order) {
+              const targetLimit = coupled ? coupled.width - 1 : maxBits;
+              if (targetLimit < 1) break;
               const ops = group.ops.slice().sort(cmp);
               if (ops.some((op, j) => op !== group.ops[j])) {
-                coupled = jointPhaseFrame({ops, mask: group.mask}, ref.support, full, maxBits);
-                if (coupled) break;
+                const alt = jointPhaseFrame({ops, mask: group.mask}, ref.support, full, targetLimit);
+                if (alt) {
+                  coupled = alt;
+                  if (coupled.width <= 6) break;
+                }
               }
             }
           }
