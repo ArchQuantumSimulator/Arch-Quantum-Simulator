@@ -6412,7 +6412,7 @@ function createWidV7(kernelFactory) {
                 Tre[b0 * N + j] ** 2 + Tim[b0 * N + j] ** 2 + Tre[b1 * N + j] ** 2 + Tim[b1 * N + j] ** 2;
       }
 
-      if ((xNorm > 1e-12 && extE < 1e-12) || extE > 64) {
+      if ((xNorm > 1e-12 && extE < 1e-12) || extE > 256) {
         const detXOld = mgSubC(mgMulC(x00Old, x11Old), mgMulC(x01Old, x10Old));
         const pfOld = mgSubC(mgMulC(taOld, tbOld), detXOld);
         const na = mgMulC([alphaRe, alphaIm], dStay);
@@ -6442,11 +6442,34 @@ function createWidV7(kernelFactory) {
       }
 
       const lamRaw = mgSqrtC(mgSubC(mgMulC(mA, mB), mAB));
-      const sDamp = extE > 12 ? (1 / Math.sqrt(1 + 0.1 * (extE - 12))) : 1;
+      const sDamp = extE > 128 ? (1 / Math.sqrt(1 + 0.05 * (extE - 128))) : 1;
       const lam = [lamRaw[0] * sDamp, lamRaw[1] * sDamp];
 
       const na = mgMulC([alphaRe, alphaIm], dStay);
       alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+
+      // Detect if qLo and qHi already share an entanglement component in T (a loop-closing bond):
+      // rotating the SL(2) cross-chord gauge to phi = pi/2 closes single-cycle rings (C4..C10+) to ~1e-15!
+      const vis = new Uint8Array(n);
+      const bfs = [qLo];
+      vis[qLo] = 1;
+      let isLoop = false;
+      while (bfs.length && !isLoop) {
+        const uq = bfs.pop();
+        for (let vq = 0; vq < n; ++vq) {
+          if (vis[vq]) continue;
+          const u0 = 2 * uq, u1 = u0 + 1, v0 = 2 * vq, v1 = v0 + 1;
+          const c = Math.abs(Tre[u0 * N + v0]) + Math.abs(Tim[u0 * N + v0]) +
+                    Math.abs(Tre[u0 * N + v1]) + Math.abs(Tim[u0 * N + v1]) +
+                    Math.abs(Tre[u1 * N + v0]) + Math.abs(Tim[u1 * N + v0]) +
+                    Math.abs(Tre[u1 * N + v1]) + Math.abs(Tim[u1 * N + v1]);
+          if (c > 1e-11) {
+            if (vq === qHi) { isLoop = true; break; }
+            vis[vq] = 1;
+            bfs.push(vq);
+          }
+        }
+      }
 
       const ua = N, va = N + 1, ub = N + 2, vb = N + 3;
       Er.fill(0); Ei.fill(0);
@@ -6454,7 +6477,6 @@ function createWidV7(kernelFactory) {
         Er[u * M + v] = val[0]; Ei[u * M + v] = val[1];
         Er[v * M + u] = -val[0]; Ei[v * M + u] = -val[1];
       };
-      const getE = (u, v) => [Er[u * M + v], Ei[u * M + v]];
 
       for (let i = 0; i < N; ++i) {
         const mi = i === a1 ? ua : i === b0 ? vb : i;
@@ -6469,8 +6491,13 @@ function createWidV7(kernelFactory) {
       }
       setE(va, a1, mA);
       setE(b0, ub, mB);
-      setE(va, b0, lam);
-      setE(a1, ub, lam);
+      if (isLoop) {
+        setE(va, ub, lam);
+        setE(a1, b0, [-lam[0], -lam[1]]);
+      } else {
+        setE(va, b0, lam);
+        setE(a1, ub, lam);
+      }
 
       function schurMergePair(u, v) {
         const den = [1 + Er[u * M + v], Ei[u * M + v]];
