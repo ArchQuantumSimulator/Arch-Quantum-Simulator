@@ -66,10 +66,11 @@
       </div>
       <div class="oracle-settings">
         <label for="signalBits">Oracle mode</label>
-        <select id="signalBits" title="Auto folds the binary phase polynomial. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction. Phase (full sum) keeps every rotation. Numeric settings limit the older coefficient tables.">
-          <option value="auto" selected>Auto</option>
-          <option value="pfaffian">Spinor Pfaffian</option>
+        <select id="signalBits" title="Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+          <option value="pfaffian" selected>Spinor Pfaffian</option>
+          <option value="auto">Auto</option>
           <option value="phase">Phase (full sum)</option>
+          <option value="bits">Custom bits</option>
           <option value="0">0 bits</option>
           <option value="2">2 bits</option>
           <option value="12">12 bits</option>
@@ -85,13 +86,16 @@
           <option value="25">25 bits</option>
           <option value="26">26 bits (1 GiB)</option>
         </select>
+        <label for="cutwidthBits">Bits</label>
+        <input id="cutwidthBits" type="number" min="0" max="26" step="1" value="26" inputmode="numeric"
+               title="User-specified cutwidth / table bit budget (0 to 26 bits; 20 bits = 16 MiB, 26 bits = 1 GiB)">
         <label for="candidateMode">Top 16</label>
-        <select id="candidateMode" title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
+        <select id="candidateMode" disabled title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
           <option value="prefix" selected>Sequential prefix mass</option>
           <option value="marginal">Marginalize u → z</option>
           <option value="analytic">Analytic F₂ polarity</option>
         </select>
-        <label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" checked>Allow estimates</label>
+        <label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" checked disabled>Allow estimates</label>
       </div>
     </section>
     <div id="split" role="separator" aria-label="Editor width" tabindex="0" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="56" aria-valuenow="33"></div>

@@ -342,7 +342,7 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   color: var(--medium);
   font-size: 12px;
 }
-.oracle-settings select {
+.oracle-settings select, .oracle-settings input[type="number"] {
   font: inherit;
   color: var(--text);
   border: 1px solid #2b3c54;
@@ -352,6 +352,8 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   max-width: 100%;
   min-width: 0;
 }
+#cutwidthBits { width: 54px; padding: 4px 6px; }
+.oracle-settings select:disabled, .oracle-settings input:disabled { opacity: 0.45; }
 .oracle-settings label:last-child { display: flex; gap: 5px; align-items: center; margin-left: auto; }
 #allowEstimates { margin: 0; accent-color: var(--mint); }
 

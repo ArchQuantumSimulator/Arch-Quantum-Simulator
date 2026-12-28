@@ -634,12 +634,37 @@ h q[23];
     prefix: "sequential prefix mass",
     analytic: "analytic F₂ polarity",
   };
-  $("signalBits").onchange = () => {
+  function readCutwidthBits() {
+    const el = $("cutwidthBits");
+    if (!el) return 26;
+    const raw = Number(el.value.trim());
+    if (!Number.isFinite(raw)) return 26;
+    return Math.max(0, Math.min(26, Math.trunc(raw)));
+  }
+  function syncOracleControls(syncBitsFromPreset = false) {
     const mode = $("signalBits").value;
+    if (syncBitsFromPreset && /^\d+$/.test(mode) && $("cutwidthBits")) {
+      $("cutwidthBits").value = mode;
+    }
     $("allowEstimates").disabled = mode === "phase" || mode === "pfaffian";
     if ($("candidateMode")) $("candidateMode").disabled = mode === "pfaffian";
+    if ($("cutwidthBits")) $("cutwidthBits").disabled = mode === "auto" || mode === "phase";
+  }
+  $("signalBits").onchange = () => {
+    syncOracleControls(true);
     onEdit();
   };
+  if ($("cutwidthBits")) {
+    $("cutwidthBits").oninput = () => {
+      const mode = $("signalBits").value;
+      if (/^\d+$/.test(mode)) $("signalBits").value = "bits";
+      onEdit();
+    };
+    $("cutwidthBits").onchange = () => {
+      $("cutwidthBits").value = String(readCutwidthBits());
+    };
+  }
+  syncOracleControls(false);
   if ($("candidateMode")) $("candidateMode").onchange = onEdit;
   $("allowEstimates").onchange = onEdit;
   basis.onkeydown = event => {
@@ -855,10 +880,14 @@ h q[23];
   }
   function ensureOracle() {
     const mode = $("signalBits").value;
+    const bits = readCutwidthBits();
     const candidateMode = $("candidateMode")?.value;
+    const maxBits = mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode :
+      (mode === "bits" ? bits : Number(mode));
     return oracleSession ??= createAmplitudeOracle(engine, source.value,
       engine.parseBasis(basis.value.trim()), updateOracle, receive,
-      {maxBits:mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode : Number(mode),
+      {maxBits,
+        ...(mode === "pfaffian" ? {cutwidthBits: bits} : {}),
         requireFull:mode === "phase" || mode === "pfaffian" || !$("allowEstimates").checked,
         ...(candidateMode && mode !== "pfaffian" ? {candidateMode} : {})});
   }

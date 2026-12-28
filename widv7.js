@@ -6898,7 +6898,7 @@ function createWidV7(kernelFactory) {
     return {summary, value, candidates};
   }
 
-  function forcedSpinorProgram(circuit) {
+  function forcedSpinorProgram(circuit, cutwidthBits = 26) {
     const {n, start} = circuit;
     const gates = cancelInverses(n, circuit.gates);
 
@@ -6906,9 +6906,10 @@ function createWidV7(kernelFactory) {
     const exactRing = pfaffianRingProgram({n, gates, start}, "auto");
     if (exactRing) return exactRing;
 
-    // 2. Check un-inflated logical gates up to the full 26-bit (1 GiB) RCM-routed joint-phase / FWHT cutwidth
-    //    and polynomial folding so multi-stride 20-cycle circuits up to 26-bit cutwidth close 100% EXACTLY (omitted === 0):
-    for (const policy of ["pfaffian", 26]) {
+    // 2. Check un-inflated logical gates with polynomial folding and up to `cutwidthBits` (0..26 bits, up to 1 GiB)
+    //    RCM-routed joint-phase / FWHT cutwidth so circuits within the user's bit budget close 100% EXACTLY (omitted === 0):
+    const policies = cutwidthBits > 0 ? ["pfaffian", cutwidthBits] : ["pfaffian"];
+    for (const policy of policies) {
       try {
         const exactSig = prepareSignals({n, gates, start}, policy, false);
         if (exactSig.summary.omitted === 0) {
@@ -6917,27 +6918,32 @@ function createWidV7(kernelFactory) {
             ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
           });
           const summary = Object.freeze({
-            ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, omitted: 0, estimated: false,
+            ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
           });
           const highJoint = exactSig.jointWidth >= 15;
           const findCandidates = (k, lookup = prog.value) => {
             if (!highJoint) return prog.candidates(k, lookup);
             // For large (32 MiB .. 1 GiB) jointPhaseFrame workspaces, seed candidate words via fast 12-bit FWHT
-            // instead of running thousands of full-buffer prefix sweeps, then rank with exact 26-bit lookup:
+            // instead of running thousands of full-buffer prefix sweeps, then rank with exact lookup:
             const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
             const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
             return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
           };
           return {summary, value: prog.value, candidates: findCandidates};
         }
-      } catch { /* Exceeded 1 GiB budget -> try next tier */ }
+      } catch { /* Exceeded bit budget -> try next tier */ }
     }
 
     // 3. Un-restored dynamic 1D ring routing (`routeRingDynamic`) + 2n-mode Bosonic-Pair Cross-Chord Pfaffian:
     const dyn = routeRingDynamic(n, gates);
     const exactRoutedRing = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "auto");
     if (exactRoutedRing && dyn.at.every((q, p) => q === p)) return exactRoutedRing;
-    return bosonicPairPfaffianProgram(n, dyn.routedGates, start, dyn.at, dyn.site);
+    const bp = bosonicPairPfaffianProgram(n, dyn.routedGates, start, dyn.at, dyn.site);
+    return {
+      summary: Object.freeze({...bp.summary, cutwidthBits}),
+      value: bp.value,
+      candidates: bp.candidates,
+    };
   }
 
   function pfaffianRingProgram(circuit, maxBits) {
@@ -7359,12 +7365,12 @@ function createWidV7(kernelFactory) {
     return {summary, value, candidates};
   }
 
-  function oracleProgram(circuit, maxBits, requireFull, candidateMode) {
+  function oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits = 26) {
     const {n, gates, start} = circuit;
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
       const {n:data, marked, iterations} = amplification;
-      const base = oracleProgram(amplification, maxBits, requireFull, candidateMode), target = base.value(marked);
+      const base = oracleProgram(amplification, maxBits, requireFull, candidateMode, cutwidthBits), target = base.value(marked);
       const summary = Object.freeze({...base.summary, method:"amplification", data,
         marked, iterations, ancillas:n-data, errorBound:Math.min(2, (2*iterations+1)*(base.summary.errorBound || 0))});
       const value = x => x >= bit(data) ? phaseResult(NIL,0) :
@@ -7373,7 +7379,7 @@ function createWidV7(kernelFactory) {
     }
     const grover = groverReader({n, hidden:0}, gates, start);
     if (grover) return {summary:grover.summary, value:grover, candidates:grover.support};
-    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit);
+    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit, cutwidthBits);
     const pfaffian = pfaffianRingProgram(circuit, maxBits);
     if (pfaffian) return pfaffian;
     return signalProgram(circuit, maxBits, requireFull, candidateMode);
@@ -7485,13 +7491,16 @@ function createWidV7(kernelFactory) {
 
   // Explicit queries can start with source alone. The simulator can
   // reuse the parsed gates of compile_qasm without reading its factors.
-  function oracleReader(input, {start = 0n, maxBits = "auto", requireFull = false, bitAgnostic = false, candidateMode} = {}) {
+  function oracleReader(input, {start = 0n, maxBits = "auto", cutwidthBits = 26, requireFull = false, bitAgnostic = false, candidateMode} = {}) {
     if (bitAgnostic) maxBits = "phase";
     if (candidateMode !== undefined && !CANDIDATE_MODES.has(candidateMode)) {
       throw new RangeError("Expected candidateMode to be marginal, prefix or analytic");
     }
+    if (!Number.isInteger(cutwidthBits) || cutwidthBits < 0 || cutwidthBits > 26) {
+      throw new RangeError("Expected cutwidthBits from 0 to 26 bits (up to 1 GiB)");
+    }
     const circuit = oracleInput(input, start, maxBits);
-    const {n} = circuit, {summary, value, candidates} = oracleProgram(circuit, maxBits, requireFull, candidateMode);
+    const {n} = circuit, {summary, value, candidates} = oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits);
     const cache = new Map();
     function at(address) {
       const key = Number.isSafeInteger(address) ? BigInt(address) : address;
