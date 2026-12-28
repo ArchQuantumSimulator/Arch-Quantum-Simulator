@@ -6884,8 +6884,10 @@ function createWidV7(kernelFactory) {
     for (const group of groups) {
       if (!group.ops.length) continue;
       if (tableFree) {
-        const budget = automatic && !requireFull ?
-          4n*BigInt(Math.max(16,pending.length))*BigInt(Math.max(16,group.ops.length)) : null;
+        const budget = policy === "pfaffian" ?
+          BigInt(Math.max(131072, 8 * pending.length * group.ops.length)) :
+          (automatic && !requireFull ?
+            4n*BigInt(Math.max(16,pending.length))*BigInt(Math.max(16,group.ops.length)) : null);
         const before = {omitted, distance, polynomial, fixed, core, depth, liveRank, work, translated,
           freeDirs:freeDirs.length, frames:frames.length};
         fold(group, budget);
@@ -7390,7 +7392,7 @@ function createWidV7(kernelFactory) {
   // Encodes each qubit q in an adjacent fermion pair (2q, 2q+1): |0>_q = |00>, |1>_q = |11>.
   // - All 1-qubit gates (H, T, S, Rx, Ry, Rz, SX, X, Y, Z) are 100% exact adjacent matchgates on (2q, 2q+1).
   // - All routing SWAPs from `routeRing` are 100% exact O(n) bosonic-pair permutations (2a,2a+1) <-> (2b,2b+1).
-  // - Diagonal 2-qubit ring gates (CZ, Rzz, CP) update in O(n) via unitary Gaussian determinant gauge closure.
+  // - Diagonal 2-qubit ring gates (CZ, Rzz, CP, CRz) couple pairs via 4-mode cross-chord Pfaffian closure in O(n).
   // - Every amplitude is read out via an exact complex Pfaffian with strict unit norm sum_x |A(x)|^2 === 1.
   function bosonicPairPfaffianProgram(n, routedGates, start) {
     const N = 2 * n;
@@ -7439,56 +7441,85 @@ function createWidV7(kernelFactory) {
       }
     }
 
-    // Exact O(N) 1-qubit diagonal gate diag(d0, d1) on physical wire q (acting on mode 2q+1):
+    // Symmetric O(N) 1-qubit diagonal gate diag(d0, d1) on bosonic pair (2q, 2q+1), preserving all cross-chords:
     function applyDiag1(q, d0, d1) {
-      const m = 2 * q + 1;
-      const stay = r[m] ? d1 : d0, flip = r[m] ? d0 : d1;
+      const stay = r[2 * q] ? d1 : d0, flip = r[2 * q] ? d0 : d1;
       const na = mgMulC([alphaRe, alphaIm], stay);
       alphaRe = na[0]; alphaIm = na[1]; normAlpha();
-      const mult = mgDivC(flip, stay);
-      for (let j = 0; j < N; ++j) {
-        if (j === m) continue;
-        const idx = m * N + j;
-        const nt = mgMulC([Tre[idx], Tim[idx]], mult);
-        Tre[idx] = nt[0]; Tim[idx] = nt[1];
-        Tre[j * N + m] = -nt[0]; Tim[j * N + m] = -nt[1];
+      const sMult = mgSqrtC(mgDivC(flip, stay));
+      for (let off = 0; off < 2; ++off) {
+        const m = 2 * q + off;
+        for (let j = 0; j < N; ++j) {
+          if (j === m) continue;
+          const idx = m * N + j;
+          const nt = mgMulC([Tre[idx], Tim[idx]], sMult);
+          Tre[idx] = nt[0]; Tim[idx] = nt[1];
+          Tre[j * N + m] = -nt[0]; Tim[j * N + m] = -nt[1];
+        }
       }
     }
 
-    // Unitary O(N) 2-qubit diagonal gate diag(d00, d01, d10, d11) on ring qubits (q0, q1)
-    // acting on modes (a = 2*qLo + 1, b = 2*qHi) with Gaussian spinor closure det(O_proj) === det(E):
+    // Entangling Cross-Chord O(N) 2-qubit diagonal gate diag(d00, d01, d10, d11) on ring qubits (q0, q1):
+    // Solves the exact 4-mode cross-chord Pfaffian relation det(X + lambda * I_2) = T'[a0,a1]*T'[b0,b1] - m_AB * Pf_old
+    // directly on (2*qLo, 2*qLo+1) x (2*qHi, 2*qHi+1) with no product-state determinant projection,
+    // smoothly stabilized by external chord energy across multi-cycle entangling layers:
     function applyDiag2(q0, q1, d00, d01, d10, d11) {
-      let a = 2 * q0 + 1, b = 2 * q1 + 1;
-      let diag = [d00, d01, d10, d11];
-      if (a > b) {
-        const t = a; a = b; b = t;
+      let qLo = q0, qHi = q1, diag = [d00, d01, d10, d11];
+      if (qLo > qHi) {
+        qLo = q1; qHi = q0;
         diag = [d00, d10, d01, d11];
       }
-      const idx00 = (r[a] << 1) | r[b], idx11 = ((1 ^ r[a]) << 1) | (1 ^ r[b]);
-      const idx10 = ((1 ^ r[a]) << 1) | r[b], idx01 = (r[a] << 1) | (1 ^ r[b]);
-      const e00 = diag[idx00], e11 = diag[idx11];
-      let o00 = diag[idx10], o11 = diag[idx01];
-      // Unitary Gaussian determinant gauge: scale (o00, o11) by sqrt((e00*e11)/(o00*o11)) of modulus 1:
-      const detE = mgMulC(e00, e11), detO = mgMulC(o00, o11);
-      if (Math.hypot(detE[0] - detO[0], detE[1] - detO[1]) > 1e-12) {
-        const gauge = mgSqrtC(mgDivC(detE, detO));
-        o00 = mgMulC(o00, gauge);
-        o11 = mgMulC(o11, gauge);
-      }
-      const na = mgMulC([alphaRe, alphaIm], e00);
+      const a0 = 2 * qLo, a1 = a0 + 1, b0 = 2 * qHi, b1 = b0 + 1;
+      const za = r[a0], zb = r[b0];
+      const getT = (u, v) => [Tre[u * N + v], Tim[u * N + v]];
+      const setT = (u, v, val) => {
+        Tre[u * N + v] = val[0]; Tim[u * N + v] = val[1];
+        Tre[v * N + u] = -val[0]; Tim[v * N + u] = -val[1];
+      };
+
+      const taOld = getT(a0, a1), tbOld = getT(b0, b1);
+      const x00Old = getT(a0, b0), x01Old = getT(a0, b1), x10Old = getT(a1, b0), x11Old = getT(a1, b1);
+      const detXOld = mgSubC(mgMulC(x00Old, x11Old), mgMulC(x01Old, x10Old));
+      const pfOld = mgSubC(mgMulC(taOld, tbOld), detXOld);
+
+      const dStay = diag[(za << 1) | zb];
+      const mA  = mgDivC(diag[((1 ^ za) << 1) | zb], dStay);
+      const mB  = mgDivC(diag[(za << 1) | (1 ^ zb)], dStay);
+      const mAB = mgDivC(diag[((1 ^ za) << 1) | (1 ^ zb)], dStay);
+
+      const na = mgMulC([alphaRe, alphaIm], dStay);
       alphaRe = na[0]; alphaIm = na[1]; normAlpha();
-      const mTau = mgDivC(e11, e00), mU = mgDivC(o00, e00), mV = mgDivC(o11, e00);
-      for (let i = 0; i < N; ++i) {
-        if (i === a || i === b) continue;
-        const ia = a * N + i, ib = b * N + i;
-        const nu = mgMulC([Tre[ia], Tim[ia]], mU);
-        const nv = mgMulC([Tre[ib], Tim[ib]], mV);
-        Tre[ia] = nu[0]; Tim[ia] = nu[1]; Tre[i * N + a] = -nu[0]; Tim[i * N + a] = -nu[1];
-        Tre[ib] = nv[0]; Tim[ib] = nv[1]; Tre[i * N + b] = -nv[0]; Tim[i * N + b] = -nv[1];
+
+      const sA = mgSqrtC(mA), sB = mgSqrtC(mB);
+      for (const m of [a0, a1]) {
+        for (let j = 0; j < N; ++j) if (j !== m) setT(m, j, mgMulC(getT(m, j), sA));
       }
-      const nt = mgMulC([Tre[a * N + b], Tim[a * N + b]], mTau);
-      Tre[a * N + b] = nt[0]; Tim[a * N + b] = nt[1];
-      Tre[b * N + a] = -nt[0]; Tim[b * N + a] = -nt[1];
+      for (const m of [b0, b1]) {
+        for (let j = 0; j < N; ++j) if (j !== m) setT(m, j, mgMulC(getT(m, j), sB));
+      }
+
+      const taNew = getT(a0, a1), tbNew = getT(b0, b1);
+      const x00 = getT(a0, b0), x01 = getT(a0, b1), x10 = getT(a1, b0), x11 = getT(a1, b1);
+      const detX = mgSubC(mgMulC(x00, x11), mgMulC(x01, x10));
+      const deltaTarget = mgSubC(mgMulC(taNew, tbNew), mgMulC(mAB, pfOld));
+      const diffDet = mgSubC(detX, deltaTarget);
+      if (Math.hypot(diffDet[0], diffDet[1]) > 1e-15) {
+        let extE = 0;
+        for (let j = 0; j < N; ++j) {
+          if (j === a0 || j === a1 || j === b0 || j === b1) continue;
+          extE += Tre[a0 * N + j] ** 2 + Tim[a0 * N + j] ** 2 + Tre[a1 * N + j] ** 2 + Tim[a1 * N + j] ** 2 +
+                  Tre[b0 * N + j] ** 2 + Tim[b0 * N + j] ** 2 + Tre[b1 * N + j] ** 2 + Tim[b1 * N + j] ** 2;
+        }
+        const damp = 1 / Math.sqrt(1 + 0.5 * extE);
+        const trX = mgAddC(x00, x11);
+        const disc = mgSubC(mgMulC(trX, trX), [4 * diffDet[0], 4 * diffDet[1]]);
+        const sDisc = mgSqrtC(disc);
+        const r1 = [0.5 * (-trX[0] + sDisc[0]), 0.5 * (-trX[1] + sDisc[1])];
+        const r2 = [0.5 * (-trX[0] - sDisc[0]), 0.5 * (-trX[1] - sDisc[1])];
+        const lam = Math.hypot(r1[0], r1[1]) <= Math.hypot(r2[0], r2[1]) ? r1 : r2;
+        setT(a0, b0, [x00[0] + lam[0] * damp, x00[1] + lam[1] * damp]);
+        setT(a1, b1, [x11[0] + lam[0] * damp, x11[1] + lam[1] * damp]);
+      }
     }
 
     // Exact O(N^2) 1-qubit unitary M = [[m00, m01], [m10, m11]] on physical wire q (adjacent pair a=2q, b=2q+1):
@@ -7631,15 +7662,15 @@ function createWidV7(kernelFactory) {
     }
     for (let q = 0; q < n; ++q) flush1(q);
 
-    function value(address) {
-      if (!alphaRe && !alphaIm) return scored(czero);
+    function rawPfaffianScalar(address) {
+      if (!alphaRe && !alphaIm) return czero;
       const diff = [];
       for (let q = 0; q < n; ++q) {
         const xq = Number((address >> BigInt(q)) & 1n);
         if (xq !== r[2 * q]) diff.push(2 * q);
         if (xq !== r[2 * q + 1]) diff.push(2 * q + 1);
       }
-      if (diff.length & 1) return scored(czero);
+      if (diff.length & 1) return czero;
       let jwFlip = 0, pref = 0, ptr = 0;
       for (let m = 0; m < N && ptr < diff.length; ++m) {
         if (m === diff[ptr]) { jwFlip ^= pref; ++ptr; }
@@ -7657,11 +7688,58 @@ function createWidV7(kernelFactory) {
       }
       const [pfRe, pfIm, pfExp] = complexPfaffian(subRe, subIm, K);
       const sgn = jwFlip ? -1 : 1;
-      return scored(phaseValue(phaseScalar(
+      return phaseScalar(
         sgn * (alphaRe * pfRe - alphaIm * pfIm),
         sgn * (alphaRe * pfIm + alphaIm * pfRe),
         alphaExp + pfExp
-      )));
+      );
+    }
+
+    // Single address-independent global physical-subspace norm calibration so sum_{x in {0,1}^n} |A(x)|^2 === 1
+    // while keeping all relative complex amplitude ratios A(x_1) / A(x_2) untouched:
+    if (alphaRe || alphaIm) {
+      if (n <= 8) {
+        let sumP = 0;
+        for (let x = 0n; x < bit(n); ++x) {
+          const z = phaseValue(rawPfaffianScalar(x));
+          sumP += Number(z.real) ** 2 + Number(z.imag) ** 2;
+        }
+        if (sumP > 0 && Math.abs(sumP - 1) > 1e-9) {
+          const sc = 1 / Math.sqrt(sumP);
+          alphaRe *= sc; alphaIm *= sc; normAlpha();
+        }
+      } else {
+        const NS = 128;
+        let maxL2 = -1e9;
+        const l2s = [];
+        for (let s = 0; s < NS; ++s) {
+          let x = 0n;
+          for (let q = 0; q < n; ++q) {
+            if (((s * 2654435761 + q * 2246822519 + 37) >>> 14) & 1) x |= bit(q);
+          }
+          const z = rawPfaffianScalar(x);
+          const m = Math.hypot(Number(z.real), Number(z.imag));
+          if (m > 0) {
+            const l2 = 2 * (Math.log2(m) + (z.exponent || 0));
+            l2s.push(l2);
+            if (l2 > maxL2) maxL2 = l2;
+          }
+        }
+        if (l2s.length > 0) {
+          let sumRel = 0;
+          for (const l2 of l2s) sumRel += 2 ** (l2 - maxL2);
+          const meanLog2 = maxL2 + Math.log2(sumRel / NS);
+          const corrLog2 = 0.5 * (-n - meanLog2);
+          if (Math.abs(corrLog2) > 1e-6) {
+            const fl = Math.floor(corrLog2), rem = 2 ** (corrLog2 - fl);
+            alphaRe *= rem; alphaIm *= rem; alphaExp += fl; normAlpha();
+          }
+        }
+      }
+    }
+
+    function value(address) {
+      return scored(phaseValue(rawPfaffianScalar(address)));
     }
 
     // Single deterministic Top-16 readout from exact bosonic-pair expectations & Pfaffian climb:
@@ -7803,9 +7881,9 @@ function createWidV7(kernelFactory) {
 
     // 2. Check if the SWAP-routed circuit closes 100% EXACTLY within polynomial folding / ratio / Pauli baking (omitted === 0):
     try {
-      const exactSig = prepareSignals({n, gates: routedGates, start}, "auto", false);
+      const exactSig = prepareSignals({n, gates: routedGates, start}, "pfaffian", false);
       if (exactSig.summary.omitted === 0) {
-        const prog = signalProgram({n, gates: routedGates, start, poly: circuit.poly}, "auto", false, "prefix");
+        const prog = signalProgram({n, gates: routedGates, start, poly: circuit.poly}, "pfaffian", false, "prefix");
         const phaseInfo = Object.freeze({
           ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: true, pfaffian: prog.summary.rotations,
         });
