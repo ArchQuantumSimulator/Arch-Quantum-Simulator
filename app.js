@@ -432,6 +432,7 @@ h q[23];
     if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
     if (method === "grover") return "Verified Grover circuit";
     if (method === "amplification") return "Verified amplification";
+    if (row.summary.pfaffian) return "Direct numerical amplitude · spinor Pfaffian";
     if (phase?.rotations) return row.exact ? "Exact scalar · phase polynomial" : "Direct numerical amplitude · phase polynomial";
     if (joint) return "Direct numerical amplitude · coherent sum";
     if (baked) return row.exact ? "Exact scalar · Pauli-frame baking" : "Direct numerical amplitude · Pauli-frame baking";
@@ -634,7 +635,9 @@ h q[23];
     analytic: "analytic F₂ polarity",
   };
   $("signalBits").onchange = () => {
-    $("allowEstimates").disabled = $("signalBits").value === "phase";
+    const mode = $("signalBits").value;
+    $("allowEstimates").disabled = mode === "phase" || mode === "pfaffian";
+    if ($("candidateMode")) $("candidateMode").disabled = mode === "pfaffian";
     onEdit();
   };
   if ($("candidateMode")) $("candidateMode").onchange = onEdit;
@@ -761,10 +764,11 @@ h q[23];
       `Grover · ${summary.data} data qubits · ${summary.ancillas} restored workspace qubits` +
       (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] in |−⟩`) +
       ` · ${summary.marked} marked · ${summary.iterations} iteration(s)` :
-      `Direct read · ${summary.phase?.tableFree ? "phase polynomial" : summary.active + " active bits"} · all ${summary.rotations} residual rotations retained` +
+      `Direct read · ${summary.pfaffian ? "spinor Pfaffian" : summary.phase?.tableFree ? "phase polynomial" : summary.active + " active bits"} · all ${summary.rotations} residual rotations retained` +
       (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "") +
       (summary.joint ? ` · ${summary.joint} handled by coherent summation` : "") +
       (summary.baked ? ` · ${summary.baked} handled by Pauli-frame baking` : "") +
+      (summary.pfaffian ? ` · ${summary.pfaffian} handled by spinor Pfaffian` : "") +
       (summary.candidateMode && candidateLabels[summary.candidateMode] ? ` · top 16 via ${candidateLabels[summary.candidateMode]}` : "");
     $("equationText").textContent = text;
     $("savePhase").hidden = method !== "signal";
@@ -854,8 +858,8 @@ h q[23];
     const candidateMode = $("candidateMode")?.value;
     return oracleSession ??= createAmplitudeOracle(engine, source.value,
       engine.parseBasis(basis.value.trim()), updateOracle, receive,
-      {maxBits:mode === "auto" || mode === "phase" ? mode : Number(mode),
-        requireFull:mode === "phase" || !$("allowEstimates").checked,
+      {maxBits:mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode : Number(mode),
+        requireFull:mode === "phase" || mode === "pfaffian" || !$("allowEstimates").checked,
         ...(candidateMode ? {candidateMode} : {})});
   }
   function queryOracle(words, mode = "manual") {

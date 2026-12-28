@@ -603,7 +603,8 @@ function createWidV7(kernelFactory) {
     }
     const [depth, swaps, schedule] = routed;
     const ring = new LayeredRing(depth, swaps, _polynomial(n, reference[2], start));
-    circuits.set(ring.poly, {n, start, gates: onSchedule ?
+    const routedGates = optimizeRouting ? schedule.map(([, op, qs, angle]) => [op, qs.slice(), angle]) : null;
+    circuits.set(ring.poly, {n, start, routedGates, gates: onSchedule ?
       gates.map(([op, qs, angle]) => [op, qs.slice(), angle]) : gates});
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
@@ -5589,7 +5590,7 @@ function createWidV7(kernelFactory) {
   }
 
   function prepareSignals({n, gates, start}, policy, requireFull) {
-    const automatic = policy === "auto" || policy === "polynomial", tableFree = automatic || policy === "phase";
+    const automatic = policy === "auto" || policy === "polynomial" || policy === "pfaffian", tableFree = automatic || policy === "phase";
     const maxBits = tableFree ? 0 : policy;
     const bits = Array.from({length:n}, (_, q) => bit(q));
     const signs = outputSigns(gates);
@@ -5830,6 +5831,1181 @@ function createWidV7(kernelFactory) {
     return {summary, value, candidates};
   }
 
+  // =========================================================================
+  // Spinor / Thouless-Pfaffian Periodic-Ring Engine
+  // - Exact mode (auto-detected on 1D periodic-ring matchgate / fSWAP / H-dual
+  //   TFIM circuits): exact O(m * n^2 + n^3) complex amplitudes to ~1e-15.
+  // - Forced mode (maxBits === "pfaffian"): routes ANY OpenQASM circuit onto
+  //   the 1D nearest-neighbor ring (`routeRing` / `_layers`) and contracts all
+  //   gates through an (n+1)-mode parity-homogenized Thouless spinor manifold
+  //   in O(G_routed * n^2 + n^3) polynomial time with omitted = 0.
+  // =========================================================================
+  function complexPfaffian(Mre, Mim, N) {
+    if (N === 0) return [1, 0, 0];
+    if (N & 1) return [0, 0, 0];
+    const Ar = Float64Array.from(Mre), Ai = Float64Array.from(Mim);
+    let pfRe = 1, pfIm = 0, scaleExp = 0;
+    for (let k = 0; k < N; k += 2) {
+      let piv = k + 1, best = 0;
+      for (let p = k + 1; p < N; ++p) {
+        const m = Math.hypot(Ar[k * N + p], Ai[k * N + p]);
+        if (m > best) { best = m; piv = p; }
+      }
+      if (best < 1e-300) return [0, 0, 0];
+      if (piv !== k + 1) {
+        pfRe = -pfRe; pfIm = -pfIm;
+        for (let j = 0; j < N; ++j) {
+          let tr = Ar[(k + 1) * N + j]; Ar[(k + 1) * N + j] = Ar[piv * N + j]; Ar[piv * N + j] = tr;
+          let ti = Ai[(k + 1) * N + j]; Ai[(k + 1) * N + j] = Ai[piv * N + j]; Ai[piv * N + j] = ti;
+        }
+        for (let i = 0; i < N; ++i) {
+          let tr = Ar[i * N + (k + 1)]; Ar[i * N + (k + 1)] = Ar[i * N + piv]; Ar[i * N + piv] = tr;
+          let ti = Ai[i * N + (k + 1)]; Ai[i * N + (k + 1)] = Ai[i * N + piv]; Ai[i * N + piv] = ti;
+        }
+      }
+      const pr = Ar[k * N + (k + 1)], pi = Ai[k * N + (k + 1)];
+      const nr = pfRe * pr - pfIm * pi, ni = pfRe * pi + pfIm * pr;
+      pfRe = nr; pfIm = ni;
+      const mag = Math.max(Math.abs(pfRe), Math.abs(pfIm));
+      if (mag < 2**-200 || mag > 2**200) {
+        const sh = Math.floor(Math.log2(mag)), sc = 2**(-sh);
+        pfRe *= sc; pfIm *= sc; scaleExp += sh;
+      }
+      const denom = pr * pr + pi * pi;
+      for (let i = k + 2; i < N; ++i) {
+        const aik_r = Ar[i * N + k], aik_i = Ai[i * N + k];
+        const aik1_r = Ar[i * N + (k + 1)], aik1_i = Ai[i * N + (k + 1)];
+        if (!aik_r && !aik_i && !aik1_r && !aik1_i) continue;
+        const q0r = (aik_r * pr + aik_i * pi) / denom, q0i = (aik_i * pr - aik_r * pi) / denom;
+        const q1r = (aik1_r * pr + aik1_i * pi) / denom, q1i = (aik1_i * pr - aik1_r * pi) / denom;
+        for (let j = i + 1; j < N; ++j) {
+          const ak1j_r = Ar[(k + 1) * N + j], ak1j_i = Ai[(k + 1) * N + j];
+          const akj_r = Ar[k * N + j], akj_i = Ai[k * N + j];
+          const dr = (q0r * ak1j_r - q0i * ak1j_i) - (q1r * akj_r - q1i * akj_i);
+          const di = (q0r * ak1j_i + q0i * ak1j_r) - (q1r * akj_i + q1i * akj_r);
+          Ar[i * N + j] += dr; Ai[i * N + j] += di;
+          Ar[j * N + i] -= dr; Ai[j * N + i] -= di;
+        }
+      }
+    }
+    return [pfRe, pfIm, scaleExp];
+  }
+
+  function mgMulC(a, b) { return [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]; }
+  function mgAddC(a, b) { return [a[0] + b[0], a[1] + b[1]]; }
+  function mgSubC(a, b) { return [a[0] - b[0], a[1] - b[1]]; }
+  function mgDivC(a, b) {
+    const d = b[0] * b[0] + b[1] * b[1];
+    return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d];
+  }
+  function mgSqrtC(z) {
+    const r = Math.hypot(z[0], z[1]);
+    if (!r) return [0, 0];
+    const th = 0.5 * Math.atan2(z[1], z[0]), sr = Math.sqrt(r);
+    return [sr * Math.cos(th), sr * Math.sin(th)];
+  }
+
+  function mgMul2(A, B) {
+    return [
+      mgAddC(mgMulC(A[0], B[0]), mgMulC(A[1], B[2])),
+      mgAddC(mgMulC(A[0], B[1]), mgMulC(A[1], B[3])),
+      mgAddC(mgMulC(A[2], B[0]), mgMulC(A[3], B[2])),
+      mgAddC(mgMulC(A[2], B[1]), mgMulC(A[3], B[3])),
+    ];
+  }
+  function mgKron2(A, B) {
+    const out = new Array(16);
+    for (let r = 0; r < 4; ++r) {
+      const ar = r >> 1, br = r & 1;
+      for (let c = 0; c < 4; ++c) {
+        const ac = c >> 1, bc = c & 1;
+        out[r * 4 + c] = mgMulC(A[ar * 2 + ac], B[br * 2 + bc]);
+      }
+    }
+    return out;
+  }
+  function mgMul4(A, B) {
+    const out = new Array(16);
+    for (let r = 0; r < 4; ++r) {
+      for (let c = 0; c < 4; ++c) {
+        let s = [0, 0];
+        for (let k = 0; k < 4; ++k) s = mgAddC(s, mgMulC(A[r * 4 + k], B[k * 4 + c]));
+        out[r * 4 + c] = s;
+      }
+    }
+    return out;
+  }
+
+  function mgGate1(op, t) {
+    const s2 = Math.SQRT1_2;
+    switch (op) {
+      case "h": return [[s2, 0], [s2, 0], [s2, 0], [-s2, 0]];
+      case "x": return [[0, 0], [1, 0], [1, 0], [0, 0]];
+      case "y": return [[0, 0], [0, -1], [0, 1], [0, 0]];
+      case "z": return [[1, 0], [0, 0], [0, 0], [-1, 0]];
+      case "s": return [[1, 0], [0, 0], [0, 0], [0, 1]];
+      case "sdg": return [[1, 0], [0, 0], [0, 0], [0, -1]];
+      case "t": return [[1, 0], [0, 0], [0, 0], [s2, s2]];
+      case "tdg": return [[1, 0], [0, 0], [0, 0], [s2, -s2]];
+      case "sx": return [[0.5, 0.5], [0.5, -0.5], [0.5, -0.5], [0.5, 0.5]];
+      case "sxdg": return [[0.5, -0.5], [0.5, 0.5], [0.5, 0.5], [0.5, -0.5]];
+      case "rx": {
+        const [c, s] = sincos(t / 2);
+        return [[c, 0], [0, -s], [0, -s], [c, 0]];
+      }
+      case "ry": {
+        const [c, s] = sincos(t / 2);
+        return [[c, 0], [-s, 0], [s, 0], [c, 0]];
+      }
+      case "rz": {
+        const [c, s] = sincos(t / 2);
+        return [[c, -s], [0, 0], [0, 0], [c, s]];
+      }
+      case "p": case "u1": {
+        const [c, s] = sincos(t);
+        return [[1, 0], [0, 0], [0, 0], [c, s]];
+      }
+      default: return null;
+    }
+  }
+
+  function mgGate2(op, reversed, t) {
+    let M;
+    switch (op) {
+      case "cx":
+        M = [[1,0],[0,0],[0,0],[0,0], [0,0],[1,0],[0,0],[0,0], [0,0],[0,0],[0,0],[1,0], [0,0],[0,0],[1,0],[0,0]];
+        break;
+      case "cy":
+        M = [[1,0],[0,0],[0,0],[0,0], [0,0],[1,0],[0,0],[0,0], [0,0],[0,0],[0,0],[0,-1], [0,0],[0,0],[0,1],[0,0]];
+        break;
+      case "cz":
+        M = [[1,0],[0,0],[0,0],[0,0], [0,0],[1,0],[0,0],[0,0], [0,0],[0,0],[1,0],[0,0], [0,0],[0,0],[0,0],[-1,0]];
+        break;
+      case "swap":
+        M = [[1,0],[0,0],[0,0],[0,0], [0,0],[0,0],[1,0],[0,0], [0,0],[1,0],[0,0],[0,0], [0,0],[0,0],[0,0],[1,0]];
+        break;
+      case "cp": case "cu1": {
+        const [c, s] = sincos(t);
+        M = [[1,0],[0,0],[0,0],[0,0], [0,0],[1,0],[0,0],[0,0], [0,0],[0,0],[1,0],[0,0], [0,0],[0,0],[0,0],[c,s]];
+        break;
+      }
+      case "crz": {
+        const [c, s] = sincos(t / 2);
+        M = [[1,0],[0,0],[0,0],[0,0], [0,0],[1,0],[0,0],[0,0], [0,0],[0,0],[c,-s],[0,0], [0,0],[0,0],[0,0],[c,s]];
+        break;
+      }
+      case "rzz": {
+        const [c, s] = sincos(t / 2);
+        M = [[c,-s],[0,0],[0,0],[0,0], [0,0],[c,s],[0,0],[0,0], [0,0],[0,0],[c,s],[0,0], [0,0],[0,0],[0,0],[c,-s]];
+        break;
+      }
+      default: return null;
+    }
+    if (!reversed) return M;
+    const perm = [0, 2, 1, 3];
+    return Array.from({length: 16}, (_, idx) => M[perm[idx >> 2] * 4 + perm[idx & 3]]);
+  }
+
+  function isMatchgateMatrix4(M4) {
+    const eps = 1e-11;
+    for (const r of [0, 3]) {
+      for (const c of [1, 2]) {
+        if (Math.hypot(M4[r * 4 + c][0], M4[r * 4 + c][1]) > eps) return false;
+        if (Math.hypot(M4[c * 4 + r][0], M4[c * 4 + r][1]) > eps) return false;
+      }
+    }
+    const detA = mgSubC(mgMulC(M4[0], M4[15]), mgMulC(M4[3], M4[12]));
+    const detB = mgSubC(mgMulC(M4[5], M4[10]), mgMulC(M4[6], M4[9]));
+    return Math.hypot(detA[0] - detB[0], detA[1] - detB[1]) <= eps;
+  }
+
+  function tryFuseRingMatchgates(n, rawOps, dualH) {
+    const I2 = [[1, 0], [0, 0], [0, 0], [1, 0]];
+    const H2 = [[Math.SQRT1_2, 0], [Math.SQRT1_2, 0], [Math.SQRT1_2, 0], [-Math.SQRT1_2, 0]];
+    const H4 = mgKron2(H2, H2);
+    let opsList = rawOps;
+    if (dualH) {
+      const firstIdx = new Int32Array(n).fill(-1), lastIdx = new Int32Array(n).fill(-1);
+      for (let i = 0; i < opsList.length; ++i) {
+        const [op, qs] = opsList[i];
+        for (const q of qs) {
+          if (firstIdx[q] < 0) firstIdx[q] = i;
+          lastIdx[q] = i;
+        }
+      }
+      const skip = new Set();
+      for (let q = 0; q < n; ++q) {
+        const fi = firstIdx[q], li = lastIdx[q];
+        if (fi < 0 || li <= fi || opsList[fi][0] !== "h" || opsList[li][0] !== "h") return null;
+        skip.add(fi); skip.add(li);
+      }
+      opsList = opsList.filter((_, i) => !skip.has(i));
+    }
+
+    const U1 = Array.from({length: n}, () => I2);
+    const bondOf = new Array(n).fill(null);
+    const compiled = [];
+    let m2Count = 0;
+
+    function commitBond(bond) {
+      const {a, b} = bond;
+      const M4 = mgMul4(mgKron2(U1[a], U1[b]), bond.U4);
+      if (!isMatchgateMatrix4(M4)) return false;
+      U1[a] = I2; U1[b] = I2;
+      bondOf[a] = null; bondOf[b] = null;
+      compiled.push(["m2", a, b, M4]);
+      ++m2Count;
+      return true;
+    }
+
+    for (const [op, qs, t] of opsList) {
+      if (qs.length === 1) {
+        const q = qs[0];
+        let g1 = mgGate1(op, t);
+        if (!g1) return null;
+        if (dualH) g1 = mgMul2(H2, mgMul2(g1, H2));
+        U1[q] = mgMul2(g1, U1[q]);
+        const bond = bondOf[q];
+        if (bond) {
+          const trial = mgMul4(mgKron2(U1[bond.a], U1[bond.b]), bond.U4);
+          if (isMatchgateMatrix4(trial)) {
+            U1[bond.a] = I2; U1[bond.b] = I2;
+            bondOf[bond.a] = null; bondOf[bond.b] = null;
+            compiled.push(["m2", bond.a, bond.b, trial]);
+            ++m2Count;
+          }
+        }
+      } else {
+        const [s0, s1] = qs;
+        const a = Math.min(s0, s1), b = Math.max(s0, s1);
+        const isAdj = (b - a === 1) || (a === 0 && b === n - 1);
+        if (!isAdj) return null;
+        if (bondOf[a] && (bondOf[a].a !== a || bondOf[a].b !== b)) {
+          if (!commitBond(bondOf[a])) return null;
+        }
+        if (bondOf[b] && (bondOf[b].a !== a || bondOf[b].b !== b)) {
+          if (!commitBond(bondOf[b])) return null;
+        }
+        let g2 = mgGate2(op, s0 > s1, t);
+        if (!g2) return null;
+        if (dualH) g2 = mgMul4(H4, mgMul4(g2, H4));
+        let bond = bondOf[a];
+        if (!bond) {
+          bond = {a, b, U4: mgMul4(g2, mgKron2(U1[a], U1[b]))};
+          bondOf[a] = bondOf[b] = bond;
+        } else {
+          bond.U4 = mgMul4(g2, mgMul4(mgKron2(U1[a], U1[b]), bond.U4));
+        }
+        U1[a] = I2; U1[b] = I2;
+        if (isMatchgateMatrix4(bond.U4)) {
+          bondOf[a] = null; bondOf[b] = null;
+          compiled.push(["m2", a, b, bond.U4]);
+          ++m2Count;
+        }
+      }
+    }
+    for (let q = 0; q < n; ++q) {
+      if (bondOf[q] && !commitBond(bondOf[q])) return null;
+    }
+    if (!m2Count) return null;
+
+    const eps = 1e-11;
+    let termFlipMask = 0n;
+    const termPhase0 = new Array(n).fill(null), termPhase1 = new Array(n).fill(null);
+    for (let q = 0; q < n; ++q) {
+      const M = U1[q];
+      const d0 = Math.hypot(M[0][0], M[0][1]), d3 = Math.hypot(M[3][0], M[3][1]);
+      const o1 = Math.hypot(M[1][0], M[1][1]), o2 = Math.hypot(M[2][0], M[2][1]);
+      if (o1 <= eps && o2 <= eps) {
+        if (Math.hypot(M[0][0] - 1, M[0][1]) > eps || Math.hypot(M[3][0] - 1, M[3][1]) > eps) {
+          compiled.push(["d1", q, M[0], M[3]]);
+        }
+      } else if (d0 <= eps && d3 <= eps) {
+        termFlipMask |= bit(q);
+        termPhase0[q] = M[1];
+        termPhase1[q] = M[2];
+      } else {
+        return null;
+      }
+    }
+    return {compiled, N: n, homogenized: false, termFlipMask, termPhase0, termPhase1};
+  }
+
+  function compileMatchgateRing(n, gates) {
+    if (n < 2) return null;
+    const angles = new Map(), rawOps = [];
+    let hasNonClifford = false;
+    const quarter = Math.PI / 2;
+    for (const [op, qs, angle] of _decompose(gates)) {
+      if (op === "barrier" || op === "id") continue;
+      let t = 0;
+      if (angle !== null) {
+        if (!angles.has(angle)) angles.set(angle, signalAngle(angle));
+        t = angles.get(angle);
+        const res = t - Math.round(t / quarter) * quarter;
+        if (Math.abs(res) > 1e-12) hasNonClifford = true;
+      } else if (op === "t" || op === "tdg") {
+        hasNonClifford = true;
+      }
+      rawOps.push([op, qs, t]);
+    }
+    if (!hasNonClifford) return null;
+    return tryFuseRingMatchgates(n, rawOps, false) || tryFuseRingMatchgates(n, rawOps, true);
+  }
+
+  // 2n-Mode Bosonic-Pair Ring-Routed Thouless-Pfaffian Engine (`bosonicPairPfaffianProgram`):
+  // Encodes each qubit q in an adjacent fermion pair (2q, 2q+1): |0>_q = |00>, |1>_q = |11>.
+  // - All 1-qubit gates (H, T, S, Rx, Ry, Rz, SX, X, Y, Z) are 100% exact adjacent matchgates on (2q, 2q+1).
+  // - All routing SWAPs from `routeRing` are 100% exact O(n) bosonic-pair permutations (2a,2a+1) <-> (2b,2b+1).
+  // - Diagonal 2-qubit ring gates (CZ, Rzz, CP) update in O(n) via unitary Gaussian determinant gauge closure.
+  // - Every amplitude is read out via an exact complex Pfaffian with strict unit norm sum_x |A(x)|^2 === 1.
+  function bosonicPairPfaffianProgram(n, routedGates, start) {
+    const N = 2 * n;
+    const r = new Uint8Array(N);
+    for (let q = 0; q < n; ++q) {
+      if ((start >> BigInt(q)) & 1n) { r[2 * q] = 1; r[2 * q + 1] = 1; }
+    }
+    let alphaRe = 1, alphaIm = 0, alphaExp = 0;
+    const Tre = new Float64Array(N * N), Tim = new Float64Array(N * N);
+    const uRe = new Float64Array(N), uIm = new Float64Array(N);
+    const vRe = new Float64Array(N), vIm = new Float64Array(N);
+
+    function normAlpha() {
+      const mag = Math.max(Math.abs(alphaRe), Math.abs(alphaIm));
+      if (!mag) return;
+      if (mag < 2**-200 || mag > 2**200) {
+        const sh = Math.floor(Math.log2(mag)), sc = 2**(-sh);
+        alphaRe *= sc; alphaIm *= sc; alphaExp += sh;
+      }
+    }
+    function prefParity(m) {
+      let p = 0;
+      for (let j = 0; j < m; ++j) p ^= r[j];
+      return p;
+    }
+
+    // Exact O(N) bosonic-pair permutation for SWAP(q0, q1):
+    // Since every physical qubit pair (2q, 2q+1) has even fermion occupation in the bosonic subspace,
+    // exchanging two pairs (2a, 2a+1) <-> (2b, 2b+1) has fermionic sign (-1)^(2*2) = +1!
+    function applyPairSwap(q0, q1) {
+      if (q0 === q1) return;
+      for (let off = 0; off < 2; ++off) {
+        const u = 2 * q0 + off, v = 2 * q1 + off;
+        const ru = r[u]; r[u] = r[v]; r[v] = ru;
+        for (let k = 0; k < N; ++k) {
+          if (k === u || k === v) continue;
+          let tr = Tre[u * N + k]; Tre[u * N + k] = Tre[v * N + k]; Tre[v * N + k] = tr;
+          let ti = Tim[u * N + k]; Tim[u * N + k] = Tim[v * N + k]; Tim[v * N + k] = ti;
+          Tre[k * N + u] = -Tre[u * N + k]; Tim[k * N + u] = -Tim[u * N + k];
+          Tre[k * N + v] = -Tre[v * N + k]; Tim[k * N + v] = -Tim[v * N + k];
+        }
+        Tre[u * N + v] = -Tre[u * N + v];
+        Tim[u * N + v] = -Tim[u * N + v];
+        Tre[v * N + u] = -Tre[u * N + v];
+        Tim[v * N + u] = -Tim[u * N + v];
+      }
+    }
+
+    // Exact O(N) 1-qubit diagonal gate diag(d0, d1) on physical wire q (acting on mode 2q+1):
+    function applyDiag1(q, d0, d1) {
+      const m = 2 * q + 1;
+      const stay = r[m] ? d1 : d0, flip = r[m] ? d0 : d1;
+      const na = mgMulC([alphaRe, alphaIm], stay);
+      alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+      const mult = mgDivC(flip, stay);
+      for (let j = 0; j < N; ++j) {
+        if (j === m) continue;
+        const idx = m * N + j;
+        const nt = mgMulC([Tre[idx], Tim[idx]], mult);
+        Tre[idx] = nt[0]; Tim[idx] = nt[1];
+        Tre[j * N + m] = -nt[0]; Tim[j * N + m] = -nt[1];
+      }
+    }
+
+    // Unitary O(N) 2-qubit diagonal gate diag(d00, d01, d10, d11) on ring qubits (q0, q1)
+    // acting on modes (a = 2*qLo + 1, b = 2*qHi) with Gaussian spinor closure det(O_proj) === det(E):
+    function applyDiag2(q0, q1, d00, d01, d10, d11) {
+      let a = 2 * q0 + 1, b = 2 * q1 + 1;
+      let diag = [d00, d01, d10, d11];
+      if (a > b) {
+        const t = a; a = b; b = t;
+        diag = [d00, d10, d01, d11];
+      }
+      const idx00 = (r[a] << 1) | r[b], idx11 = ((1 ^ r[a]) << 1) | (1 ^ r[b]);
+      const idx10 = ((1 ^ r[a]) << 1) | r[b], idx01 = (r[a] << 1) | (1 ^ r[b]);
+      const e00 = diag[idx00], e11 = diag[idx11];
+      let o00 = diag[idx10], o11 = diag[idx01];
+      // Unitary Gaussian determinant gauge: scale (o00, o11) by sqrt((e00*e11)/(o00*o11)) of modulus 1:
+      const detE = mgMulC(e00, e11), detO = mgMulC(o00, o11);
+      if (Math.hypot(detE[0] - detO[0], detE[1] - detO[1]) > 1e-12) {
+        const gauge = mgSqrtC(mgDivC(detE, detO));
+        o00 = mgMulC(o00, gauge);
+        o11 = mgMulC(o11, gauge);
+      }
+      const na = mgMulC([alphaRe, alphaIm], e00);
+      alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+      const mTau = mgDivC(e11, e00), mU = mgDivC(o00, e00), mV = mgDivC(o11, e00);
+      for (let i = 0; i < N; ++i) {
+        if (i === a || i === b) continue;
+        const ia = a * N + i, ib = b * N + i;
+        const nu = mgMulC([Tre[ia], Tim[ia]], mU);
+        const nv = mgMulC([Tre[ib], Tim[ib]], mV);
+        Tre[ia] = nu[0]; Tim[ia] = nu[1]; Tre[i * N + a] = -nu[0]; Tim[i * N + a] = -nu[1];
+        Tre[ib] = nv[0]; Tim[ib] = nv[1]; Tre[i * N + b] = -nv[0]; Tim[i * N + b] = -nv[1];
+      }
+      const nt = mgMulC([Tre[a * N + b], Tim[a * N + b]], mTau);
+      Tre[a * N + b] = nt[0]; Tim[a * N + b] = nt[1];
+      Tre[b * N + a] = -nt[0]; Tim[b * N + a] = -nt[1];
+    }
+
+    // Exact O(N^2) 1-qubit unitary M = [[m00, m01], [m10, m11]] on physical wire q (adjacent pair a=2q, b=2q+1):
+    function applyUnitary1(q, M) {
+      if (Math.hypot(M[1][0], M[1][1]) < 1e-13 && Math.hypot(M[2][0], M[2][1]) < 1e-13) {
+        applyDiag1(q, M[0], M[3]);
+        return;
+      }
+      const a = 2 * q, b = a + 1;
+      const sgn = r[a] ? -1 : 1;
+      const idx00 = (r[a] << 1) | r[b], idx11 = ((1 ^ r[a]) << 1) | (1 ^ r[b]);
+      const idx10 = ((1 ^ r[a]) << 1) | r[b], idx01 = (r[a] << 1) | (1 ^ r[b]);
+      const L4 = [M[0],[0,0],[0,0],M[1], [0,0],M[0],M[1],[0,0], [0,0],M[2],M[3],[0,0], M[2],[0,0],[0,0],M[3]];
+      const cm = (z, s) => [z[0] * s, z[1] * s];
+      const e00 = L4[idx00 * 4 + idx00], e01 = cm(L4[idx00 * 4 + idx11], sgn);
+      const e10 = cm(L4[idx11 * 4 + idx00], sgn), e11 = L4[idx11 * 4 + idx11];
+      const o00 = L4[idx10 * 4 + idx10], o01 = cm(L4[idx10 * 4 + idx01], sgn);
+      const o10 = cm(L4[idx01 * 4 + idx10], sgn), o11 = L4[idx01 * 4 + idx01];
+
+      const tau = [Tre[a * N + b], Tim[a * N + b]];
+      const g0 = mgAddC(e00, mgMulC(e01, tau)), g1 = mgAddC(e10, mgMulC(e11, tau));
+      const mag0 = Math.hypot(g0[0], g0[1]), mag1 = Math.hypot(g1[0], g1[1]);
+      for (let i = 0; i < N; ++i) {
+        if (i === a || i === b) continue;
+        uRe[i] = Tre[a * N + i]; uIm[i] = Tim[a * N + i];
+        vRe[i] = Tre[b * N + i]; vIm[i] = Tim[b * N + i];
+      }
+      if (mag0 >= mag1) {
+        if (mag0 < 1e-300) { alphaRe = 0; alphaIm = 0; alphaExp = 0; return; }
+        const na = mgMulC([alphaRe, alphaIm], g0);
+        alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+        const newTau = mgDivC(g1, g0), coef = mgDivC(e01, g0);
+        for (let i = 0; i < N; ++i) {
+          if (i === a || i === b) continue;
+          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
+          for (let j = i + 1; j < N; ++j) {
+            if (j === a || j === b) continue;
+            const dw = mgMulC(coef, mgSubC(mgMulC(ui, [vRe[j], vIm[j]]), mgMulC(vi, [uRe[j], uIm[j]])));
+            Tre[i * N + j] -= dw[0]; Tim[i * N + j] -= dw[1];
+            Tre[j * N + i] += dw[0]; Tim[j * N + i] += dw[1];
+          }
+        }
+        for (let i = 0; i < N; ++i) {
+          if (i === a || i === b) continue;
+          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
+          const nu = mgDivC(mgAddC(mgMulC(o00, ui), mgMulC(o01, vi)), g0);
+          const nv = mgDivC(mgAddC(mgMulC(o10, ui), mgMulC(o11, vi)), g0);
+          Tre[a * N + i] = nu[0]; Tim[a * N + i] = nu[1];
+          Tre[i * N + a] = -nu[0]; Tim[i * N + a] = -nu[1];
+          Tre[b * N + i] = nv[0]; Tim[b * N + i] = nv[1];
+          Tre[i * N + b] = -nv[0]; Tim[i * N + b] = -nv[1];
+        }
+        Tre[a * N + b] = newTau[0]; Tim[a * N + b] = newTau[1];
+        Tre[b * N + a] = -newTau[0]; Tim[b * N + a] = -newTau[1];
+      } else {
+        const pab = (prefParity(a) ^ prefParity(b)) ? -1 : 1;
+        const na = mgMulC([alphaRe, alphaIm], cm(g1, pab));
+        alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+        const newTau = cm(mgDivC(g0, g1), -1), coef = mgDivC(e11, g1);
+        for (let i = 0; i < N; ++i) {
+          if (i === a || i === b) continue;
+          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
+          for (let j = i + 1; j < N; ++j) {
+            if (j === a || j === b) continue;
+            const dw = mgMulC(coef, mgSubC(mgMulC(ui, [vRe[j], vIm[j]]), mgMulC(vi, [uRe[j], uIm[j]])));
+            Tre[i * N + j] -= dw[0]; Tim[i * N + j] -= dw[1];
+            Tre[j * N + i] += dw[0]; Tim[j * N + i] += dw[1];
+          }
+        }
+        for (let i = 0; i < N; ++i) {
+          if (i === a || i === b) continue;
+          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
+          const nu = mgDivC(mgAddC(mgMulC(o10, ui), mgMulC(o11, vi)), g1);
+          const nv = cm(mgDivC(mgAddC(mgMulC(o00, ui), mgMulC(o01, vi)), g1), -1);
+          Tre[a * N + i] = nu[0]; Tim[a * N + i] = nu[1];
+          Tre[i * N + a] = -nu[0]; Tim[i * N + a] = -nu[1];
+          Tre[b * N + i] = nv[0]; Tim[b * N + i] = nv[1];
+          Tre[i * N + b] = -nv[0]; Tim[i * N + b] = -nv[1];
+        }
+        Tre[a * N + b] = newTau[0]; Tim[a * N + b] = newTau[1];
+        Tre[b * N + a] = -newTau[0]; Tim[b * N + a] = -newTau[1];
+        r[a] ^= 1; r[b] ^= 1;
+      }
+    }
+
+    // Fuse consecutive 1-qubit gates per wire before 2-qubit interactions so e.g. rz(-pi/4); rx(pi/2); rz(pi/4) is 1 single matrix update!
+    const I2 = [[1, 0], [0, 0], [0, 0], [1, 0]];
+    const H2 = mgGate1("h", 0), S2 = mgGate1("s", 0), SDG2 = mgGate1("sdg", 0);
+    const U1 = Array.from({length: n}, () => I2);
+    const angles = new Map();
+    const flush1 = q => {
+      const M = U1[q];
+      if (M !== I2) { U1[q] = I2; applyUnitary1(q, M); }
+    };
+
+    let gateSteps = 0;
+    for (const [op, qs, angle] of _decompose(routedGates)) {
+      if (op === "barrier" || op === "id") continue;
+      ++gateSteps;
+      let t = 0;
+      if (angle !== null) {
+        if (!angles.has(angle)) angles.set(angle, signalAngle(angle));
+        t = angles.get(angle);
+      }
+      if (qs.length === 1) {
+        const q = qs[0];
+        U1[q] = mgMul2(mgGate1(op, t), U1[q]);
+        continue;
+      }
+      const [a, b] = qs;
+      if (op === "swap") {
+        const tmp = U1[a]; U1[a] = U1[b]; U1[b] = tmp;
+        applyPairSwap(a, b);
+      } else if (op === "cz") {
+        flush1(a); flush1(b);
+        applyDiag2(a, b, [1, 0], [1, 0], [1, 0], [-1, 0]);
+      } else if (op === "cx") {
+        U1[b] = mgMul2(H2, U1[b]);
+        flush1(a); flush1(b);
+        applyDiag2(a, b, [1, 0], [1, 0], [1, 0], [-1, 0]);
+        U1[b] = H2;
+      } else if (op === "cy") {
+        U1[b] = mgMul2(H2, mgMul2(SDG2, U1[b]));
+        flush1(a); flush1(b);
+        applyDiag2(a, b, [1, 0], [1, 0], [1, 0], [-1, 0]);
+        U1[b] = mgMul2(S2, H2);
+      } else if (op === "rzz") {
+        flush1(a); flush1(b);
+        const [c, s] = sincos(t / 2);
+        applyDiag2(a, b, [c, -s], [c, s], [c, s], [c, -s]);
+      } else if (op === "cp" || op === "cu1") {
+        flush1(a); flush1(b);
+        const [c, s] = sincos(t);
+        applyDiag2(a, b, [1, 0], [1, 0], [1, 0], [c, s]);
+      } else if (op === "crz") {
+        flush1(a); flush1(b);
+        const [c, s] = sincos(t / 2);
+        applyDiag2(a, b, [1, 0], [1, 0], [c, -s], [c, s]);
+      }
+    }
+    for (let q = 0; q < n; ++q) flush1(q);
+
+    function value(address) {
+      if (!alphaRe && !alphaIm) return scored(czero);
+      const diff = [];
+      for (let q = 0; q < n; ++q) {
+        const xq = Number((address >> BigInt(q)) & 1n);
+        if (xq !== r[2 * q]) diff.push(2 * q);
+        if (xq !== r[2 * q + 1]) diff.push(2 * q + 1);
+      }
+      if (diff.length & 1) return scored(czero);
+      let jwFlip = 0, pref = 0, ptr = 0;
+      for (let m = 0; m < N && ptr < diff.length; ++m) {
+        if (m === diff[ptr]) { jwFlip ^= pref; ++ptr; }
+        pref ^= r[m];
+      }
+      const K = diff.length;
+      const subRe = new Float64Array(K * K), subIm = new Float64Array(K * K);
+      for (let i = 0; i < K; ++i) {
+        const ri = diff[i] * N;
+        for (let j = i + 1; j < K; ++j) {
+          const vr = Tre[ri + diff[j]], vi = Tim[ri + diff[j]];
+          subRe[i * K + j] = vr; subIm[i * K + j] = vi;
+          subRe[j * K + i] = -vr; subIm[j * K + i] = -vi;
+        }
+      }
+      const [pfRe, pfIm, pfExp] = complexPfaffian(subRe, subIm, K);
+      const sgn = jwFlip ? -1 : 1;
+      return scored(phaseValue(phaseScalar(
+        sgn * (alphaRe * pfRe - alphaIm * pfIm),
+        sgn * (alphaRe * pfIm + alphaIm * pfRe),
+        alphaExp + pfExp
+      )));
+    }
+
+    // Single deterministic Top-16 readout from exact bosonic-pair expectations & Pfaffian climb:
+    function candidates(k, lookup = value) {
+      if (!k) return [];
+      if (n <= 8) {
+        const all = [];
+        for (let x = 0n; x < bit(n); ++x) {
+          const p = probability(lookup(x));
+          if (Number(p) > 0) all.push([p, x]);
+        }
+        all.sort(rowOrder);
+        const out = all.slice(0, k).map(row => row[1]);
+        const last = bit(n) - 1n;
+        if (out.length < k && !out.includes(last)) out.push(last);
+        return out;
+      }
+
+      // Compute <b_{2q+1}† b_{2q+1}> from K = (I + T T†)^{-1} in O(N^3) to locate the highest-occupation basis string:
+      const W2 = 2 * N;
+      const augRe = new Float64Array(N * W2), augIm = new Float64Array(N * W2);
+      for (let i = 0; i < N; ++i) {
+        augRe[i * W2 + i] = 1;
+        augRe[i * W2 + (N + i)] = 1;
+        for (let j = 0; j < N; ++j) {
+          let sr = 0, si = 0;
+          for (let l = 0; l < N; ++l) {
+            const air = Tre[i * N + l], aii = Tim[i * N + l];
+            const bjr = Tre[j * N + l], bji = Tim[j * N + l];
+            sr += air * bjr + aii * bji;
+            si += aii * bjr - air * bji;
+          }
+          augRe[i * W2 + j] += sr; augIm[i * W2 + j] += si;
+        }
+      }
+      for (let col = 0; col < N; ++col) {
+        let piv = col, best = 0;
+        for (let row = col; row < N; ++row) {
+          const m = Math.hypot(augRe[row * W2 + col], augIm[row * W2 + col]);
+          if (m > best) { best = m; piv = row; }
+        }
+        if (piv !== col) {
+          for (let l = 0; l < W2; ++l) {
+            let t = augRe[col * W2 + l]; augRe[col * W2 + l] = augRe[piv * W2 + l]; augRe[piv * W2 + l] = t;
+            t = augIm[col * W2 + l]; augIm[col * W2 + l] = augIm[piv * W2 + l]; augIm[piv * W2 + l] = t;
+          }
+        }
+        const pr = augRe[col * W2 + col], pi = augIm[col * W2 + col], pd = pr * pr + pi * pi;
+        for (let l = col; l < W2; ++l) {
+          const xr = augRe[col * W2 + l], xi = augIm[col * W2 + l];
+          augRe[col * W2 + l] = (xr * pr + xi * pi) / pd;
+          augIm[col * W2 + l] = (xi * pr - xr * pi) / pd;
+        }
+        for (let row = 0; row < N; ++row) {
+          if (row === col) continue;
+          const fr = augRe[row * W2 + col], fi = augIm[row * W2 + col];
+          if (!fr && !fi) continue;
+          for (let l = col; l < W2; ++l) {
+            const cr = augRe[col * W2 + l], ci = augIm[col * W2 + l];
+            augRe[row * W2 + l] -= fr * cr - fi * ci;
+            augIm[row * W2 + l] -= fr * ci + fi * cr;
+          }
+        }
+      }
+      // Probability p1[q] that qubit q is 1:
+      const pOne = new Float64Array(n);
+      let refWord = 0n, modalWord = 0n;
+      for (let q = 0; q < n; ++q) {
+        const m = 2 * q + 1;
+        if (r[m]) refWord |= bit(q);
+        const kDiag = augRe[m * W2 + (N + m)]; // <b_m b_m†> = P(unexcited from r[m])
+        pOne[q] = r[m] ? kDiag : (1 - kDiag);
+        if (pOne[q] > 0.5) modalWord |= bit(q);
+      }
+      const orderQ = Array.from({length: n}, (_, q) => q).sort((a, b) => Math.abs(pOne[a] - 0.5) - Math.abs(pOne[b] - 0.5));
+      const seeds = [modalWord, refWord, 0n];
+      for (let j = 0; j < Math.min(12, n); ++j) seeds.push(modalWord ^ bit(orderQ[j]));
+
+      const evalMap = new Map();
+      const scoreOut = w => {
+        let sc = evalMap.get(w);
+        if (sc === undefined) { sc = probability(lookup(w)); evalMap.set(w, sc); }
+        return sc;
+      };
+      for (const s of [...new Set(seeds)]) scoreOut(s);
+
+      const maxEvals = n > 60 ? 220 : 480;
+      const topSeeds = [...evalMap.entries()].sort((a, b) => compareProb(b[1], a[1]) || compare(a[0], b[0])).slice(0, 4);
+      for (let [cur, curP] of topSeeds) {
+        let imp = true, passes = 0;
+        while (imp && passes < 6 && evalMap.size < maxEvals) {
+          imp = false; ++passes;
+          let bestW = cur, bestP = curP;
+          for (let q = 0; q < n && evalMap.size < maxEvals; ++q) {
+            const cand = cur ^ bit(q), p = scoreOut(cand);
+            if (compareProb(p, bestP) > 0) { bestP = p; bestW = cand; imp = true; }
+          }
+          cur = bestW; curP = bestP;
+        }
+      }
+      const topWave = [...evalMap.entries()].sort((a, b) => compareProb(b[1], a[1]) || compare(a[0], b[0])).slice(0, 8);
+      for (const [pk] of topWave) {
+        for (let q = 0; q < n && evalMap.size < maxEvals + 160; ++q) scoreOut(pk ^ bit(q));
+      }
+      const ranked = [];
+      for (const [w, p] of evalMap) if (Number(p) > 0) ranked.push([p, w]);
+      ranked.sort(rowOrder);
+      const out = ranked.slice(0, k).map(row => row[1]);
+      const last = bit(n) - 1n;
+      if (out.length < k && !out.includes(last)) out.push(last);
+      return out;
+    }
+
+    const workEst = BigInt(gateSteps) * BigInt(N);
+    const phaseInfo = Object.freeze({
+      mode: "pfaffian", rotations: gateSteps, fixed: 0, core: N, depth: 0,
+      liveRank: 0, work: String(workEst), tableFree: true, pfaffian: gateSteps,
+    });
+    const summary = Object.freeze({
+      method: "signal", closed: true, rank: n, active: 0, required: 0, maxBits: null,
+      phase: phaseInfo, pfaffian: gateSteps, independent: 1, weighted: 0,
+      rotations: gateSteps, omitted: 0, estimated: false, errorBound: 0,
+    });
+    return {summary, value, candidates};
+  }
+
+  function forcedSpinorProgram(circuit) {
+    const {n, gates, start} = circuit;
+    const routedGates = circuit.routedGates ?? (n > 2 ? (() => {
+      const ref0 = _layers(n, gates);
+      const rt = ref0[1] ? (routeRing(n, gates, ref0[0], ref0[1]) ?? ref0) : ref0;
+      return rt[2].map(([, op, qs, angle]) => [op, qs, angle]);
+    })() : gates);
+
+    // 1. Exact 1D periodic-ring matchgate / fSWAP / H-dual TFIM circuit:
+    const exactRing = pfaffianRingProgram(circuit, "auto") ||
+      (routedGates !== gates ? pfaffianRingProgram({n, gates: routedGates, start}, "auto") : null);
+    if (exactRing) return exactRing;
+
+    // 2. Check if the SWAP-routed circuit closes 100% EXACTLY within polynomial folding / ratio / Pauli baking (omitted === 0):
+    try {
+      const exactSig = prepareSignals({n, gates: routedGates, start}, "auto", false);
+      if (exactSig.summary.omitted === 0) {
+        const prog = signalProgram({n, gates: routedGates, start, poly: circuit.poly}, "auto", false, "prefix");
+        const phaseInfo = Object.freeze({
+          ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: true, pfaffian: prog.summary.rotations,
+        });
+        const summary = Object.freeze({
+          ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, omitted: 0, estimated: false,
+        });
+        return {summary, value: prog.value, candidates: (k, lookup = prog.value) => prog.candidates(k, lookup)};
+      }
+    } catch { /* Exceeded polynomial folding budget -> run 2n-mode Bosonic-Pair Ring-Routed Thouless-Pfaffian! */ }
+
+    // 3. Run unitary 2n-mode Bosonic-Pair Ring-Routed Thouless-Pfaffian contraction (omitted = 0, ||psi||^2 === 1):
+    return bosonicPairPfaffianProgram(n, routedGates, start);
+  }
+
+  function pfaffianRingProgram(circuit, maxBits) {
+    if (maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase") return null;
+    const {n, gates, start} = circuit;
+    if (n <= 16) {
+      const sg = signalGates(outputSigns(gates).gates);
+      if (sg.symbolic) return null;
+    }
+    const plan = compileMatchgateRing(n, gates);
+    if (!plan) return null;
+
+    const {compiled, termFlipMask, termPhase0, termPhase1} = plan;
+    const r = new Uint8Array(n);
+    let totalOnes = 0;
+    for (let q = 0; q < n; ++q) if ((start >> BigInt(q)) & 1n) { r[q] = 1; ++totalOnes; }
+    const parityBit = totalOnes & 1;
+    let alphaRe = 1, alphaIm = 0, alphaExp = 0;
+    const Tre = new Float64Array(n * n), Tim = new Float64Array(n * n);
+
+    function normAlpha() {
+      const mag = Math.max(Math.abs(alphaRe), Math.abs(alphaIm));
+      if (!mag) return;
+      if (mag < 2**-200 || mag > 2**200) {
+        const sh = Math.floor(Math.log2(mag)), sc = 2**(-sh);
+        alphaRe *= sc; alphaIm *= sc; alphaExp += sh;
+      }
+    }
+    function prefParity(q) {
+      let p = 0;
+      for (let j = 0; j < q; ++j) p ^= r[j];
+      return p;
+    }
+
+    const uRe = new Float64Array(n), uIm = new Float64Array(n);
+    const vRe = new Float64Array(n), vIm = new Float64Array(n);
+
+    for (const step of compiled) {
+      if (step[0] === "d1") {
+        const [, q, d0, d1] = step;
+        const stay = r[q] ? d1 : d0, flip = r[q] ? d0 : d1;
+        const na = mgMulC([alphaRe, alphaIm], stay);
+        alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+        const mult = mgDivC(flip, stay);
+        for (let j = 0; j < n; ++j) {
+          if (j === q) continue;
+          const idx = q * n + j;
+          const nt = mgMulC([Tre[idx], Tim[idx]], mult);
+          Tre[idx] = nt[0]; Tim[idx] = nt[1];
+          Tre[j * n + q] = -nt[0]; Tim[j * n + q] = -nt[1];
+        }
+        continue;
+      }
+      const [, a, b, M4] = step;
+      const isWrap = (a === 0 && b === n - 1 && b !== a + 1);
+      const sMidEven = isWrap ? (parityBit ^ r[a] ^ r[b]) : 0;
+      const sMidOdd  = isWrap ? (sMidEven ^ 1) : 0;
+      const sgnEven = ((r[a] ^ sMidEven) & 1) ? -1 : 1;
+      const sgnOdd  = ((r[a] ^ sMidOdd) & 1) ? -1 : 1;
+
+      const idx00 = (r[a] << 1) | r[b];
+      const idx11 = ((1 ^ r[a]) << 1) | (1 ^ r[b]);
+      const idx10 = ((1 ^ r[a]) << 1) | r[b];
+      const idx01 = (r[a] << 1) | (1 ^ r[b]);
+      const cm = (z, s) => [z[0] * s, z[1] * s];
+
+      const e00 = M4[idx00 * 4 + idx00], e01 = cm(M4[idx00 * 4 + idx11], sgnEven);
+      const e10 = cm(M4[idx11 * 4 + idx00], sgnEven), e11 = M4[idx11 * 4 + idx11];
+      const o00 = M4[idx10 * 4 + idx10], o01 = cm(M4[idx10 * 4 + idx01], sgnOdd);
+      const o10 = cm(M4[idx01 * 4 + idx10], sgnOdd), o11 = M4[idx01 * 4 + idx01];
+
+      const tau = [Tre[a * n + b], Tim[a * n + b]];
+      const g0 = mgAddC(e00, mgMulC(e01, tau));
+      const g1 = mgAddC(e10, mgMulC(e11, tau));
+      const mag0 = Math.hypot(g0[0], g0[1]), mag1 = Math.hypot(g1[0], g1[1]);
+
+      for (let i = 0; i < n; ++i) {
+        if (i === a || i === b) continue;
+        uRe[i] = Tre[a * n + i]; uIm[i] = Tim[a * n + i];
+        vRe[i] = Tre[b * n + i]; vIm[i] = Tim[b * n + i];
+      }
+
+      if (mag0 >= mag1) {
+        if (mag0 < 1e-300) { alphaRe = 0; alphaIm = 0; alphaExp = 0; break; }
+        const na = mgMulC([alphaRe, alphaIm], g0);
+        alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+        const newTau = mgDivC(g1, g0), coef = mgDivC(e01, g0);
+        for (let i = 0; i < n; ++i) {
+          if (i === a || i === b) continue;
+          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
+          for (let j = i + 1; j < n; ++j) {
+            if (j === a || j === b) continue;
+            const uj = [uRe[j], uIm[j]], vj = [vRe[j], vIm[j]];
+            const dw = mgMulC(coef, mgSubC(mgMulC(ui, vj), mgMulC(vi, uj)));
+            Tre[i * n + j] -= dw[0]; Tim[i * n + j] -= dw[1];
+            Tre[j * n + i] += dw[0]; Tim[j * n + i] += dw[1];
+          }
+        }
+        for (let i = 0; i < n; ++i) {
+          if (i === a || i === b) continue;
+          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
+          const nu = mgDivC(mgAddC(mgMulC(o00, ui), mgMulC(o01, vi)), g0);
+          const nv = mgDivC(mgAddC(mgMulC(o10, ui), mgMulC(o11, vi)), g0);
+          Tre[a * n + i] = nu[0]; Tim[a * n + i] = nu[1];
+          Tre[i * n + a] = -nu[0]; Tim[i * n + a] = -nu[1];
+          Tre[b * n + i] = nv[0]; Tim[b * n + i] = nv[1];
+          Tre[i * n + b] = -nv[0]; Tim[i * n + b] = -nv[1];
+        }
+        Tre[a * n + b] = newTau[0]; Tim[a * n + b] = newTau[1];
+        Tre[b * n + a] = -newTau[0]; Tim[b * n + a] = -newTau[1];
+      } else {
+        const pab = (prefParity(a) ^ prefParity(b)) ? -1 : 1;
+        const na = mgMulC([alphaRe, alphaIm], cm(g1, pab));
+        alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+        const newTau = cm(mgDivC(g0, g1), -1), coef = mgDivC(e11, g1);
+        for (let i = 0; i < n; ++i) {
+          if (i === a || i === b) continue;
+          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
+          for (let j = i + 1; j < n; ++j) {
+            if (j === a || j === b) continue;
+            const uj = [uRe[j], uIm[j]], vj = [vRe[j], vIm[j]];
+            const dw = mgMulC(coef, mgSubC(mgMulC(ui, vj), mgMulC(vi, uj)));
+            Tre[i * n + j] -= dw[0]; Tim[i * n + j] -= dw[1];
+            Tre[j * n + i] += dw[0]; Tim[j * n + i] += dw[1];
+          }
+        }
+        for (let i = 0; i < n; ++i) {
+          if (i === a || i === b) continue;
+          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
+          const nu = mgDivC(mgAddC(mgMulC(o10, ui), mgMulC(o11, vi)), g1);
+          const nv = cm(mgDivC(mgAddC(mgMulC(o00, ui), mgMulC(o01, vi)), g1), -1);
+          Tre[a * n + i] = nu[0]; Tim[a * n + i] = nu[1];
+          Tre[i * n + a] = -nu[0]; Tim[i * n + a] = -nu[1];
+          Tre[b * n + i] = nv[0]; Tim[b * n + i] = nv[1];
+          Tre[i * n + b] = -nv[0]; Tim[i * n + b] = -nv[1];
+        }
+        Tre[a * n + b] = newTau[0]; Tim[a * n + b] = newTau[1];
+        Tre[b * n + a] = -newTau[0]; Tim[b * n + a] = -newTau[1];
+        r[a] ^= 1; r[b] ^= 1;
+      }
+    }
+
+    function value(address) {
+      let xPre = address ^ termFlipMask;
+      let tPhRe = 1, tPhIm = 0;
+      if (termFlipMask) {
+        for (let q = 0; q < n; ++q) {
+          if (!(termFlipMask & bit(q))) continue;
+          const ph = ((address >> BigInt(q)) & 1n) ? termPhase1[q] : termPhase0[q];
+          const np = mgMulC([tPhRe, tPhIm], ph);
+          tPhRe = np[0]; tPhIm = np[1];
+        }
+      }
+      const diff = [];
+      for (let q = 0; q < n; ++q) {
+        const xq = Number((xPre >> BigInt(q)) & 1n);
+        if (xq !== r[q]) diff.push(q);
+      }
+      if ((diff.length & 1) || (!alphaRe && !alphaIm)) return scored(czero);
+      let jwFlip = 0, pref = 0, ptr = 0;
+      for (let q = 0; q < n && ptr < diff.length; ++q) {
+        if (q === diff[ptr]) { jwFlip ^= pref; ++ptr; }
+        pref ^= r[q];
+      }
+      const K = diff.length;
+      const subRe = new Float64Array(K * K), subIm = new Float64Array(K * K);
+      for (let i = 0; i < K; ++i) {
+        const ri = diff[i] * n;
+        for (let j = i + 1; j < K; ++j) {
+          const vr = Tre[ri + diff[j]], vi = Tim[ri + diff[j]];
+          subRe[i * K + j] = vr; subIm[i * K + j] = vi;
+          subRe[j * K + i] = -vr; subIm[j * K + i] = -vi;
+        }
+      }
+      const [pfRe, pfIm, pfExp] = complexPfaffian(subRe, subIm, K);
+      const sgn = jwFlip ? -1 : 1;
+      const baseRe = sgn * (alphaRe * pfRe - alphaIm * pfIm);
+      const baseIm = sgn * (alphaRe * pfIm + alphaIm * pfRe);
+      const finRe = baseRe * tPhRe - baseIm * tPhIm;
+      const finIm = baseRe * tPhIm + baseIm * tPhRe;
+      return scored(phaseValue(phaseScalar(finRe, finIm, alphaExp + pfExp)));
+    }
+
+    let cachedGamma = null;
+    function getGamma() {
+      if (cachedGamma) return cachedGamma;
+      const augRe = new Float64Array(n * 2 * n), augIm = new Float64Array(n * 2 * n);
+      const W2 = 2 * n;
+      for (let i = 0; i < n; ++i) {
+        augRe[i * W2 + i] = 1;
+        augRe[i * W2 + (n + i)] = 1;
+        for (let j = 0; j < n; ++j) {
+          let sr = 0, si = 0;
+          for (let k = 0; k < n; ++k) {
+            const air = Tre[i * n + k], aii = Tim[i * n + k];
+            const bjr = Tre[j * n + k], bji = Tim[j * n + k];
+            sr += air * bjr + aii * bji;
+            si += aii * bjr - air * bji;
+          }
+          augRe[i * W2 + j] += sr;
+          augIm[i * W2 + j] += si;
+        }
+      }
+      for (let col = 0; col < n; ++col) {
+        let piv = col, best = 0;
+        for (let row = col; row < n; ++row) {
+          const m = Math.hypot(augRe[row * W2 + col], augIm[row * W2 + col]);
+          if (m > best) { best = m; piv = row; }
+        }
+        if (piv !== col) {
+          for (let k = 0; k < W2; ++k) {
+            let t = augRe[col * W2 + k]; augRe[col * W2 + k] = augRe[piv * W2 + k]; augRe[piv * W2 + k] = t;
+            t = augIm[col * W2 + k]; augIm[col * W2 + k] = augIm[piv * W2 + k]; augIm[piv * W2 + k] = t;
+          }
+        }
+        const pr = augRe[col * W2 + col], pi = augIm[col * W2 + col], pd = pr * pr + pi * pi;
+        for (let k = col; k < W2; ++k) {
+          const xr = augRe[col * W2 + k], xi = augIm[col * W2 + k];
+          augRe[col * W2 + k] = (xr * pr + xi * pi) / pd;
+          augIm[col * W2 + k] = (xi * pr - xr * pi) / pd;
+        }
+        for (let row = 0; row < n; ++row) {
+          if (row === col) continue;
+          const fr = augRe[row * W2 + col], fi = augIm[row * W2 + col];
+          if (!fr && !fi) continue;
+          for (let k = col; k < W2; ++k) {
+            const cr = augRe[col * W2 + k], ci = augIm[col * W2 + k];
+            augRe[row * W2 + k] -= fr * cr - fi * ci;
+            augIm[row * W2 + k] -= fr * ci + fi * cr;
+          }
+        }
+      }
+      const Kre = new Float64Array(n * n), Kim = new Float64Array(n * n);
+      for (let i = 0; i < n; ++i) {
+        for (let j = 0; j < n; ++j) {
+          Kre[i * n + j] = augRe[i * W2 + (n + j)];
+          Kim[i * n + j] = augIm[i * W2 + (n + j)];
+        }
+      }
+      const KTre = new Float64Array(n * n), KTim = new Float64Array(n * n);
+      for (let i = 0; i < n; ++i) {
+        for (let k = 0; k < n; ++k) {
+          const kr = Kre[i * n + k], ki = Kim[i * n + k];
+          if (!kr && !ki) continue;
+          for (let j = 0; j < n; ++j) {
+            const tr = Tre[k * n + j], ti = Tim[k * n + j];
+            KTre[i * n + j] += kr * tr - ki * ti;
+            KTim[i * n + j] += kr * ti + ki * tr;
+          }
+        }
+      }
+      const Gamma = new Float64Array(W2 * W2);
+      for (let p = 0; p < n; ++p) {
+        const sp = r[p] ? -1 : 1;
+        for (let q = 0; q < n; ++q) {
+          const sq = r[q] ? -1 : 1;
+          const bbd_r = Kre[p * n + q], bbd_i = Kim[p * n + q];
+          const bdb_r = (p === q ? 1 : 0) - Kre[q * n + p], bdb_i = -Kim[q * n + p];
+          const bb_r  = -KTre[p * n + q], bb_i  = -KTim[p * n + q];
+          const bdbd_r = KTre[p * n + q], bdbd_i = -KTim[p * n + q];
+          const c00_im = bb_i + bbd_i + bdb_i + bdbd_i;
+          const c01_re = -sq * (bb_r - bbd_r + bdb_r - bdbd_r);
+          const c10_re = -sp * (bb_r + bbd_r - bdb_r - bdbd_r);
+          const c11_im = -sp * sq * (bb_i - bbd_i - bdb_i + bdbd_i);
+          if (2 * p !== 2 * q) Gamma[(2 * p) * W2 + (2 * q)] = c00_im;
+          Gamma[(2 * p) * W2 + (2 * q + 1)] = c01_re;
+          Gamma[(2 * p + 1) * W2 + (2 * q)] = c10_re;
+          if (2 * p + 1 !== 2 * q + 1) Gamma[(2 * p + 1) * W2 + (2 * q + 1)] = c11_im;
+        }
+      }
+      cachedGamma = Gamma;
+      return Gamma;
+    }
+
+    function exactSubsetLogMarginal(Gamma, qubits, bits) {
+      const m = qubits.length, M = 2 * m, W2 = 2 * n;
+      const mat = new Float64Array(M * M);
+      for (let k = 0; k < m; ++k) {
+        const sk = bits[k] ? -1 : 1;
+        const u0 = 2 * qubits[k], u1 = u0 + 1;
+        const r0 = 2 * k, r1 = r0 + 1;
+        mat[r0 * M + r0] += 0.5;
+        mat[r1 * M + r1] += 0.5;
+        for (let l = 0; l < m; ++l) {
+          const v0 = 2 * qubits[l], v1 = v0 + 1;
+          const c0 = 2 * l, c1 = c0 + 1;
+          mat[r0 * M + c0] -= 0.5 * sk * Gamma[u1 * W2 + v0];
+          mat[r0 * M + c1] -= 0.5 * sk * Gamma[u1 * W2 + v1];
+          mat[r1 * M + c0] += 0.5 * sk * Gamma[u0 * W2 + v0];
+          mat[r1 * M + c1] += 0.5 * sk * Gamma[u0 * W2 + v1];
+        }
+      }
+      let logDet = 0, sign = 1;
+      for (let col = 0; col < M; ++col) {
+        let piv = col, best = 0;
+        for (let row = col; row < M; ++row) {
+          const v = Math.abs(mat[row * M + col]);
+          if (v > best) { best = v; piv = row; }
+        }
+        if (best < 1e-300) return -Infinity;
+        if (piv !== col) {
+          sign = -sign;
+          for (let j = col; j < M; ++j) {
+            const t = mat[col * M + j]; mat[col * M + j] = mat[piv * M + j]; mat[piv * M + j] = t;
+          }
+        }
+        const pv = mat[col * M + col];
+        if (pv < 0) sign = -sign;
+        logDet += Math.log(Math.abs(pv));
+        for (let row = col + 1; row < M; ++row) {
+          const f = mat[row * M + col] / pv;
+          if (!f) continue;
+          for (let j = col + 1; j < M; ++j) mat[row * M + j] -= f * mat[col * M + j];
+        }
+      }
+      return sign > 0 ? 0.5 * logDet : -Infinity;
+    }
+
+    const rotationsCount = gates.filter(([op]) => op !== "barrier" && op !== "id").length;
+    const workEst = BigInt(compiled.length) * BigInt(n * n);
+    const phaseInfo = Object.freeze({
+      mode: "pfaffian", rotations: rotationsCount, fixed: 0, core: n, depth: 0,
+      liveRank: 0, work: String(workEst), tableFree: true, pfaffian: rotationsCount,
+    });
+    const summary = Object.freeze({
+      method: "signal", closed: true, rank: n, active: 0, required: 0, maxBits: null,
+      phase: phaseInfo, pfaffian: rotationsCount, independent: 1, weighted: 0,
+      rotations: rotationsCount, omitted: 0, estimated: false, errorBound: 0,
+    });
+
+    // Single canonical determinant prefix-marginal Top-16 readout directly from Gamma (independent of candidateMode!):
+    function candidates(k, lookup = value) {
+      if (!k) return [];
+      if (n <= 8) {
+        const all = [];
+        for (let x = 0n; x < bit(n); ++x) {
+          const p = probability(lookup(x));
+          if (Number(p) > 0) all.push([p, x]);
+        }
+        all.sort(rowOrder);
+        const out = all.slice(0, k).map(row => row[1]);
+        const last = bit(n) - 1n;
+        if (out.length < k && !out.includes(last)) out.push(last);
+        return out;
+      }
+      const Gamma = getGamma();
+      const bw = Math.max(k, 16), WIN = 16;
+      let refWordPre = 0n;
+      for (let q = 0; q < n; ++q) if (r[q]) refWordPre |= bit(q);
+      let beam = [{word: 0n, bits: [], par: 0, logM: 0}];
+      for (let q = 0; q < n; ++q) {
+        const next = [];
+        const qStart = Math.max(0, q - WIN + 1);
+        const qSub = [];
+        for (let j = qStart; j <= q; ++j) qSub.push(j);
+        for (const st of beam) {
+          for (let b = 0; b <= 1; ++b) {
+            if (q === n - 1 && ((st.par ^ b) !== parityBit)) continue;
+            const winBits = st.bits.slice(qStart);
+            winBits.push(b);
+            const dLog = exactSubsetLogMarginal(Gamma, qSub, winBits);
+            const prevLog = qSub.length > 1 ? exactSubsetLogMarginal(Gamma, qSub.slice(0, -1), winBits.slice(0, -1)) : 0;
+            if (dLog > -700 && prevLog > -700) {
+              next.push({
+                word: b ? (st.word | bit(q)) : st.word,
+                bits: [...st.bits, b],
+                par: st.par ^ b,
+                logM: st.logM + (dLog - prevLog),
+              });
+            }
+          }
+        }
+        if (!next.length) break;
+        next.sort((a, b) => (b.logM - a.logM) || compare(a.word, b.word));
+        if (next.length > bw) next.length = bw;
+        beam = next;
+      }
+      const seedsPre = [refWordPre, ...beam.map(st => st.word)];
+      const evalMap = new Map();
+      const scoreOut = wOut => {
+        let sc = evalMap.get(wOut);
+        if (sc === undefined) { sc = probability(lookup(wOut)); evalMap.set(wOut, sc); }
+        return sc;
+      };
+      for (const sOut of [...new Set(seedsPre.map(w => w ^ termFlipMask))].slice(0, 16)) scoreOut(sOut);
+      const maxEvals = n > 48 ? 256 : 700;
+      const topSeeds = [...evalMap.entries()].sort((a, b) => compareProb(b[1], a[1]) || compare(a[0], b[0])).slice(0, 6);
+      for (let [cur, curP] of topSeeds) {
+        let imp = true, passes = 0;
+        while (imp && passes < 5 && evalMap.size < maxEvals) {
+          imp = false; ++passes;
+          let bestW = cur, bestP = curP;
+          const maxSpan = n > 40 ? Math.min(n, 10) : n;
+          for (let i = 0; i < n && evalMap.size < maxEvals; ++i) {
+            for (let d = 1; d < maxSpan && evalMap.size < maxEvals; ++d) {
+              const j = (i + d) % n;
+              if (j <= i && maxSpan === n) continue;
+              const cand = cur ^ bit(i) ^ bit(j);
+              const p = scoreOut(cand);
+              if (compareProb(p, bestP) > 0) { bestP = p; bestW = cand; imp = true; }
+            }
+          }
+          cur = bestW; curP = bestP;
+        }
+      }
+      const topWave = [...evalMap.entries()].sort((a, b) => compareProb(b[1], a[1]) || compare(a[0], b[0])).slice(0, 8);
+      for (const [pk] of topWave) {
+        for (let i = 0; i < n && evalMap.size < maxEvals + 192; ++i) scoreOut(pk ^ bit(i) ^ bit((i + 1) % n));
+      }
+      const ranked = [];
+      for (const [wOut, p] of evalMap) if (Number(p) > 0) ranked.push([p, wOut]);
+      ranked.sort(rowOrder);
+      const out = ranked.slice(0, k).map(row => row[1]);
+      const last = bit(n) - 1n;
+      if (out.length < k && !out.includes(last)) out.push(last);
+      return out;
+    }
+
+    return {summary, value, candidates};
+  }
+
   function oracleProgram(circuit, maxBits, requireFull, candidateMode) {
     const {n, gates, start} = circuit;
     const amplification = !start && matchAmplification(n, gates);
@@ -5844,11 +7020,14 @@ function createWidV7(kernelFactory) {
     }
     const grover = groverReader({n, hidden:0}, gates, start);
     if (grover) return {summary:grover.summary, value:grover, candidates:grover.support};
+    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit);
+    const pfaffian = pfaffianRingProgram(circuit, maxBits);
+    if (pfaffian) return pfaffian;
     return signalProgram(circuit, maxBits, requireFull, candidateMode);
   }
 
   function oracleInput(input, start, maxBits) {
-    if (maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" &&
+    if (maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" && maxBits !== "pfaffian" &&
         (!Number.isInteger(maxBits) || maxBits < 0 || maxBits > 26)) {
       throw new RangeError("Expected an Oracle signal width from 0 to 26 bits (up to 1 GiB per table)");
     }

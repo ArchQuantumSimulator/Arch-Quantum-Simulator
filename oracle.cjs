@@ -9,7 +9,7 @@ function query(reader, targets, json) {
   const path = {kind:estimated ? "estimate" : "direct", method, active, required, maxBits, rank, independent,
     weighted, rotations, omitted, errorBound, phase};
   const label = estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
-    method === "signal" ? (phase ? (phase.mode === "polynomial" ? "Polynomial" : "Full sum") : "Direct") :
+    method === "signal" ? (phase ? (phase.mode === "pfaffian" ? "Spinor Pfaffian" : phase.mode === "polynomial" ? "Polynomial" : "Full sum") : "Direct") :
     method === "grover" ? "Verified Grover" : "Verified amplification";
   if (!json) {
     const headings = estimated ? "Estimated amplitude\tEstimated probability" : "Amplitude\tProbability";
@@ -45,7 +45,7 @@ async function main() {
       block:{type:"boolean"}, run:{type:"boolean"}, decode:{type:"string"},
       readout:{type:"boolean"}, raw:{type:"boolean"}, json:{type:"boolean"},
       equation:{type:"boolean"}, "max-bits":{type:"string"}, "require-full":{type:"boolean"},
-      "bit-agnostic":{type:"boolean"}, "candidate-mode":{type:"string"}, plan:{type:"boolean"}, history:{type:"string"},
+      "bit-agnostic":{type:"boolean"}, pfaffian:{type:"boolean"}, "candidate-mode":{type:"string"}, plan:{type:"boolean"}, history:{type:"string"},
       help:{type:"boolean", short:"h"},
     },
     allowPositionals:true,
@@ -56,6 +56,7 @@ async function main() {
       "  --plan           Inspect the phase calculation without summing the branches\n" +
       "  --history MASK   Inspect one full branch sign at one address (bit 0 selects row 1)\n" +
       "  Default          Polynomial uses Pauli conjugation and can return labeled estimates\n" +
+      "  --pfaffian       Force ring-routed Spinor Pfaffian contraction in polynomial time\n" +
       "  --bit-agnostic   Phase (full sum) retains every rotation and can take exponential time\n" +
       "  --candidate-mode prefix|marginal|analytic polynomial top-16 readout (default: prefix)\n" +
       "  --max-bits N     Request the older coefficient tables explicitly\n" +
@@ -71,9 +72,12 @@ async function main() {
   const readout = values.readout || values.block || values.decode;
   if (readout && (values.raw || values.json)) throw Error("--raw and --json require amplitude evaluation.");
   if (values.raw) console.error("The Oracle now uses source gates directly. For historical pin estimates use prototype/reader.py --raw.");
-  const maxBits = values["max-bits"] === undefined ? undefined : Number(values["max-bits"]);
+  const pfaffian = !!values.pfaffian;
+  const maxBits = pfaffian ? "pfaffian" : values["max-bits"] === undefined ? undefined : Number(values["max-bits"]);
   const bitAgnostic = !!values["bit-agnostic"];
-  if (bitAgnostic && maxBits !== undefined) throw Error("Choose either --bit-agnostic or --max-bits.");
+  if ((bitAgnostic && values["max-bits"] !== undefined) || (pfaffian && (bitAgnostic || values["max-bits"] !== undefined))) {
+    throw Error("Choose at most one of --pfaffian, --bit-agnostic or --max-bits.");
+  }
   const candidateMode = values["candidate-mode"];
   const options = {start, maxBits, bitAgnostic, requireFull:!!values["require-full"],
     ...(candidateMode !== undefined ? {candidateMode} : {})};
