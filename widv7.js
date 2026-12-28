@@ -6906,9 +6906,9 @@ function createWidV7(kernelFactory) {
     const exactRing = pfaffianRingProgram({n, gates, start}, "auto");
     if (exactRing) return exactRing;
 
-    // 2. Check un-inflated logical gates with RCM-routed 18-bit joint-phase schedules and polynomial folding
-    //    so multi-stride 20-cycle circuits close 100% EXACTLY (omitted === 0) in milliseconds:
-    for (const policy of [18, "pfaffian"]) {
+    // 2. Check un-inflated logical gates with RCM-routed 20-bit joint-phase schedules and polynomial folding
+    //    so multi-stride 20-cycle circuits up through 20-bit cutwidth close 100% EXACTLY (omitted === 0):
+    for (const policy of [20, "pfaffian"]) {
       try {
         const exactSig = prepareSignals({n, gates, start}, policy, false);
         if (exactSig.summary.omitted === 0) {
