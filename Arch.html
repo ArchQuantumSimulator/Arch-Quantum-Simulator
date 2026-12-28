@@ -1006,6 +1006,8 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
         <label for="signalBits">Oracle limit</label>
         <select id="signalBits" title="Maximum active bits per table. Each extra bit doubles memory and work.">
           <option value="0">0 bits</option>
+          <option value="2">2 bits</option>
+          <option value="12">12 bits</option>
           <option value="14">14 bits</option>
           <option value="16">16 bits</option>
           <option value="18">18 bits</option>
@@ -1176,7 +1178,7 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
         <details id="oracleMath">
           <summary>About this reader</summary>
           <p>Arch reads the original gates once for the selected input. The simulator, inspector and Oracle share the resulting complex amplitudes and probabilities.</p>
-          <p>Clifford gates determine a reference state. The Oracle applies commuting diagonal phases at the requested address. It uses complex ratios for eligible rotations that exceed the table limit, including repeated rotations with the same shift.</p>
+          <p>Clifford gates determine a reference state. The Oracle applies commuting diagonal phases at the requested address. It can track a repeated shift by a complex ratio. For overlapping shifts, it adds amplitudes when all later rotations and the final address treat their histories identically.</p>
           <p>The Oracle limit controls each rotation table. The default is 20 bits, up to 16 MiB per numerical table. Each extra bit doubles that memory. Clear Allow estimates to require every rotation.</p>
           <p>When a rotation does not fit, an estimate keeps its Clifford part. Even a normalized estimate can have an incorrect phase or probability. A wider table can improve the answer but does not guarantee accuracy.</p>
         </details>
@@ -4025,6 +4027,41 @@ function createWidV7(kernelFactory) {
     return ratio(num % (4n*den), den) * Math.PI;
   }
 
+  // A CZ with no later mixing on either wire is a sign at readout. Leaving
+  // it in the reference can couple independent translation coordinates.
+  // Keep the conjugation for exporting the original physical Paulis.
+  function outputSigns(gates) {
+    const diagonal = new Set(["barrier","id","z","s","sdg","t","tdg","p","u1","rz",
+      "cz","cp","cu1","crz","rzz","ccz"]);
+    const mixed = new Set(), skip = new Set(), pairs = [];
+    for (let j = gates.length-1; j >= 0; --j) {
+      const [op, wires] = gates[j];
+      if (op === "cz" && wires.every(q => !mixed.has(q))) {
+        const [a,b] = wires.map(bit);
+        pairs.push([a,b]);
+        skip.add(j);
+      } else if (!diagonal.has(op)) {
+        for (const q of wires) mixed.add(q);
+      }
+    }
+    function turns(x) {
+      let phase = 0;
+      for (const [a,b] of pairs) if ((x & a) && (x & b)) phase ^= 8;
+      return phase;
+    }
+    function conjugate(p) {
+      if (!pairs.length) return p;
+      let {x,z,k} = p;
+      for (const [a,b] of pairs) {
+        if (x & a) z ^= b;
+        if (x & b) z ^= a;
+        if ((x & a) && (x & b)) k ^= 2;
+      }
+      return {...p, z, k};
+    }
+    return {gates:skip.size ? gates.filter((_,j) => !skip.has(j)) : gates, turns, conjugate};
+  }
+
   // Split each axial rotation into a Clifford and a residual rotation
   // about the same axis. Keep P versus Rz and their global phases distinct.
   function signalGates(gates) {
@@ -4247,7 +4284,7 @@ function createWidV7(kernelFactory) {
       }
       return index;
     }
-    return {dirs, freq, locate, required};
+    return {dirs, freq, locate, required, translations};
   }
 
   // Each residual rotation is a two-entry unitary. Visit each pair once
@@ -4555,9 +4592,161 @@ function createWidV7(kernelFactory) {
     return {value, rotations:ops.length};
   }
 
+  // Finish the dependencies of one output wire and its last partner
+  // together. Only CX joins wires in the Clifford plan. Preserving each
+  // wire's order interchanges only disjoint gates, so their conjugated
+  // rotations commute. The exported equation stays in source order.
+  function phaseOrder(n, plan, rotations) {
+    const last = Array(n).fill(null), partner = Array.from({length:n}, (_,q) => q);
+    const order = new Map();
+    let index = 0;
+    for (const [op,a,b] of plan) {
+      if (op === "r") last[a] = {left:last[a], rotation:rotations[index++]};
+      if (op === "cx") {
+        last[a] = last[b] = {left:last[a], right:last[b]};
+        partner[a] = b;
+        partner[b] = a;
+      }
+    }
+    for (let q = 0; q < n; ++q) {
+      const stack = [last[partner[q]], last[q]];
+      while (stack.length) {
+        const node = stack[stack.length-1];
+        if (!node || node.done) { stack.pop(); continue; }
+        if (node.left && !node.left.done) stack.push(node.left);
+        else if (node.right && !node.right.done) stack.push(node.right);
+        else {
+          if (node.rotation) order.set(node.rotation, order.size);
+          node.done = true;
+          stack.pop();
+        }
+      }
+    }
+    return (a,b) => order.get(a)-order.get(b);
+  }
+
+  // At cut j a history has label L = XOR of the f_i chosen so far.
+  // Its only future uses are g_k.L for k > j and the final translation.
+  // Keep exactly these parities on the span of the prefix f_i. Histories
+  // with the same answers have identical continuations, so their complex
+  // amplitudes can be added, even when the sum cancels to zero.
+  function jointPhaseFrame({ops, mask}, support, full, limit) {
+    const translations = mask & ~support;
+    const basis = new Map(), columns = new Map(), steps = [];
+    // Use independent prefix directions in chronological order. A cut
+    // moves past at most one new direction, always the highest bit.
+    for (const op of ops) {
+      let m = op.x, code = 0n, added = 0n;
+      while (m) {
+        const p = lowBit(m), row = basis.get(p);
+        if (!row) {
+          added = bit(basis.size);
+          basis.set(p, {m, added});
+          for (const b of _bits(m)) columns.set(b, (columns.get(b) || 0n) | added);
+          code |= added;
+          break;
+        }
+        m ^= row.m;
+        code ^= row.added;
+      }
+      steps.push({op, code, added});
+    }
+
+    // Rows are linear tests on the prefix. Their slots are bits of the
+    // amplitude index. Row reduction also gives the XOR for each g_k.L.
+    const rows = new Map();
+    let live = 0, width = 0, prefix = bit(basis.size)-1n;
+    function insert(v, output = 0n, preferred = 0) {
+      let test = 0;
+      while (v) {
+        const p = lowBit(v), row = rows.get(p);
+        if (!row) {
+          if (rows.size === limit) return -1;
+          const slot = preferred || ((live+1) & ~live);
+          rows.set(p, {v, slot, output});
+          live |= slot;
+          width = Math.max(width, 32 - Math.clz32(slot));
+          return test | slot;
+        }
+        v ^= row.v;
+        test ^= row.slot;
+        output ^= row.output;
+      }
+      return test;
+    }
+    for (const b of _bits(translations)) if (insert(columns.get(b), b) < 0) return null;
+    const terminal = [...rows.values()].map(({slot, output}) => ({slot, output}));
+    for (let j = steps.length-1; j >= 0; --j) {
+      const step = steps[j], {op, code, added} = step;
+      let flip = 0;
+      for (const row of rows.values()) {
+        if (signalParity(row.v & code)) flip |= row.slot;
+        row.v &= ~added;
+      }
+      // Only a row pivoting on the departing bit can become zero. In
+      // forward order this is the slot created by the current rotation.
+      const create = rows.get(added)?.slot || 0;
+      if (create) { rows.delete(added); live ^= create; }
+      prefix ^= added;
+      let v = 0n;
+      for (const b of _bits(op.z & mask)) v ^= columns.get(b);
+      const common = live, test = insert(v & prefix, 0n, create);
+      if (test < 0) return null;
+      const jump = flip & common;
+      // The two indices of each XOR pair differ at the lowest bit of
+      // jump. Iterate only over subsets with that bit clear.
+      steps[j] = {op, test, jump, free:common ^ (jump & -jump),
+        create:2*create, consume:2*(live ^ common), change:parity32(jump & test) ? -1 : 1};
+    }
+    for (const step of steps) [step.c, step.s] = sincos(step.op.theta/2);
+
+    // For each common index i, a and b are the two histories separated
+    // only by the retiring test. The cosine arm takes a+b, the sine arm
+    // takes a-b and flips the new parities. Visit XOR pairs together so
+    // the entire update fits in one array. No division by A(x) is needed.
+    function value(coords, t, data) {
+      if (translations && full.locate(t & translations, true) < 0) return complex(0,0);
+      data[0] = 1;
+      data[1] = 0;
+      for (const {op, c, s, test, jump, free, change, create, consume} of steps) {
+        const k = (op.k - 1 + 2*signalParity(op.x & coords)) & 3;
+        const sine = k & 2 ? -s : s, re = k & 1 ? 0 : sine, im = k & 1 ? sine : 0;
+        let i = 0;
+        do {
+          const u = 2*i, v = 2*(i ^ jump);
+          const ar = data[u], ai = data[u+1], dr = data[v], di = data[v+1];
+          const br = consume ? data[u+consume] : 0, bi = consume ? data[u+consume+1] : 0;
+          const er = consume ? data[v+consume] : 0, ei = consume ? data[v+consume+1] : 0;
+          const sign = parity32(i & test) ? -1 : 1;
+          const r = sign*re, z = sign*im;
+          const ur = change*(r*(dr-er) - z*(di-ei)), ui = change*(r*(di-ei) + z*(dr-er));
+          const vr = r*(ar-br) - z*(ai-bi), vi = r*(ai-bi) + z*(ar-br);
+          if (create) {
+            data[u] = c*(ar+br); data[u+1] = c*(ai+bi);
+            data[v] = c*(dr+er); data[v+1] = c*(di+ei);
+            data[u+create] = ur; data[u+create+1] = ui;
+            data[v+create] = vr; data[v+create+1] = vi;
+          } else {
+            data[u] = c*(ar+br) + ur; data[u+1] = c*(ai+bi) + ui;
+            data[v] = c*(dr+er) + vr; data[v+1] = c*(di+ei) + vi;
+          }
+          i = (i-free) & free;
+        } while (i);
+      }
+      let index = 0;
+      for (const {slot, output} of terminal) if (signalParity(t & output)) index |= slot;
+      return complex(data[2*index], data[2*index+1]);
+    }
+    // Include reachable translations when proposing candidate words.
+    const candidates = translations ? {mask:translations, freq:0,
+      dirs:full.dirs.filter(d => d & translations), weight:() => 1} : null;
+    return {value, candidates, width, rotations:ops.length};
+  }
+
   function prepareSignals({n, gates, start}, maxBits, requireFull) {
     const bits = Array.from({length:n}, (_, q) => bit(q));
-    const {plan, turns, offset, symbolic} = signalGates(gates);
+    const signs = outputSigns(gates);
+    const {plan, turns, offset, symbolic} = signalGates(signs.gates);
     const ref = signalReference(bits, plan, start);
     const rotations = signalRotations(bits, plan, ref), phases = [];
     const pending = outputPhases(rotations, phases);
@@ -4570,7 +4759,7 @@ function createWidV7(kernelFactory) {
     }
     const groups = independentSignals(pending);
     const tables = [], frames = [];
-    let required = 0, weighted = 0;
+    let required = 0, weighted = 0, joint = 0, jointWidth = 0, order;
     for (const group of groups) {
       const full = signalBasis(group.ops, ref.support, maxBits);
       if (full.required > maxBits) {
@@ -4578,6 +4767,23 @@ function createWidV7(kernelFactory) {
         if (frame) {
           frames.push(frame);
           weighted += frame.rotations;
+          continue;
+        }
+        let coupled;
+        if (full.translations <= maxBits) {
+          coupled = jointPhaseFrame(group, ref.support, full, maxBits);
+          if (!coupled) {
+            order ??= phaseOrder(n, plan, rotations);
+            const ops = group.ops.slice().sort(order);
+            if (ops.some((op,j) => op !== group.ops[j])) {
+              coupled = jointPhaseFrame({ops, mask:group.mask}, ref.support, full, maxBits);
+            }
+          }
+        }
+        if (coupled) {
+          frames.push(coupled);
+          joint += coupled.rotations;
+          jointWidth = Math.max(jointWidth, coupled.width);
           continue;
         }
       }
@@ -4608,8 +4814,10 @@ function createWidV7(kernelFactory) {
       tables.push({...group, ...full});
     }
     if (!tables.length) tables.push({ops:[], mask:0n, ...signalBasis([], ref.support, maxBits)});
-    const active = Math.max(...tables.map(g => g.dirs.length));
-    const rank = ref.pivots.size, available = tables.reduce((m,g) => m | g.mask, 0n);
+    const active = Math.max(jointWidth, ...tables.map(g => g.dirs.length));
+    required = Math.max(required, jointWidth);
+    const candidateTables = tables.concat(frames.map(f => f.candidates).filter(Boolean));
+    const rank = ref.pivots.size, available = candidateTables.reduce((m,g) => m | g.mask, 0n);
     let power = rank;
     for (const table of tables) {
       const {dirs, locate, freq} = table;
@@ -4623,20 +4831,24 @@ function createWidV7(kernelFactory) {
       });
     }
     if (requireFull && omitted) {
-      throw new RangeError(`This read needs ${required} active bits. The selected limit is ${maxBits}. No estimate returned.`);
+      throw new RangeError(`The ${maxBits}-bit limit would omit ${omitted} residual rotations. No estimate returned.`);
     }
     const summary = Object.freeze({method:"signal", closed:true, rank, active, required, maxBits,
       independent:groups.length, weighted, rotations:rotations.length, omitted, estimated:omitted > 0,
-      errorBound:Math.min(2,distance)});
-    return {ref, turns, offset, rotations, summary, symbolic, phases, frames, tables, power, available};
+      ...(joint ? {joint} : {}), errorBound:Math.min(2,distance)});
+    return {ref, turns, signs, offset, rotations, summary, symbolic, phases, frames, tables,
+      candidateTables, jointWidth, power, available};
   }
 
   function signalProgram(circuit, maxBits, requireFull) {
-    const {ref, turns, offset, summary, symbolic, phases, frames, tables, power, available} =
-      prepareSignals(circuit, maxBits, requireFull);
+    const {ref, turns, signs, offset, summary, symbolic, phases, frames, tables,
+      candidateTables, jointWidth, power, available} = prepareSignals(circuit, maxBits, requireFull);
     const {n} = circuit;
     const algebraic = !summary.estimated && symbolic &&
       tables.every(g => (1 << g.dirs.length) * Math.max(1,g.ops.length) <= 262144);
+    // A frame starts with just index zero live. Every new index is
+    // overwritten before it is read, so all frames can share one array.
+    const workspace = summary.joint ? new Float64Array(2 << jointWidth) : null;
     for (const table of tables) {
       const {dirs, ops, freq} = table;
       Object.assign(table, (algebraic ? exactSignals : floatingSignals)(1 << dirs.length, ops, freq));
@@ -4645,7 +4857,7 @@ function createWidV7(kernelFactory) {
     function value(address) {
       const {t,k,coords} = ref.shift(address ^ ref.word);
       if (t & ~available) return phaseResult(NIL, 0);
-      let angle = offset, phase = turns + ref.turns + 4*k;
+      let angle = offset, phase = turns + ref.turns + 4*k + signs.turns(address);
       for (const [mask,theta] of phases) {
         const shift = signalParity(address & mask) ? theta : -theta;
         if (algebraic) phase += Math.sign(shift);
@@ -4663,13 +4875,13 @@ function createWidV7(kernelFactory) {
         values.push(amplitude(index, phase, angle, freq + (values.length ? 0 : power)));
         phase = angle = 0;
       }
-      for (const frame of frames) values.push(frame.value(coords));
+      for (const frame of frames) values.push(frame.value(coords, t, workspace));
       return signalProduct(values);
     }
-    function candidates(k) {
-      const words = signalCandidates(ref, tables, n, k);
+    function candidates(k, lookup = value) {
+      const words = signalCandidates(ref, candidateTables, n, k);
       if (!frames.length) return words;
-      return words.map(x => [probability(value(x)), x]).sort(rowOrder).map(row => row[1]);
+      return words.map(x => [probability(lookup(x)), x]).sort(rowOrder).map(row => row[1]);
     }
     return {summary, value, candidates};
   }
@@ -4715,22 +4927,24 @@ function createWidV7(kernelFactory) {
   function oracleEquation(input, address, {start = 0n, maxBits = 20} = {}) {
     const circuit = oracleInput(input, start, maxBits);
     const x = checkedAddress(circuit.n, address);
-    const {ref, rotations, turns, offset, summary} = prepareSignals(circuit, maxBits, false);
+    const {ref, rotations, turns, signs, offset, summary} = prepareSignals(circuit, maxBits, false);
     const {t,k,coords} = ref.shift(x ^ ref.word);
     const hex = m => "0x" + m.toString(16);
     const reference = {
-      word:hex(ref.word), turns:(turns + ref.turns) & 15, offset,
-      generators:[...ref.pivots.values()].map(g => ({pivot:hex(g.pivot), x:hex(g.x), z:hex(g.z), k:g.k})),
+      word:hex(ref.word), turns:(turns + ref.turns + signs.turns(ref.word)) & 15, offset,
+      generators:[...ref.pivots.values()].map(signs.conjugate).map(g =>
+        ({pivot:hex(g.pivot), x:hex(g.x), z:hex(g.z), k:g.k})),
     };
     return {
       n:circuit.n, start:String(circuit.start), address:String(x), reference,
-      rank:ref.pivots.size, turns:(reference.turns + 4*k) & 15, offset,
+      rank:ref.pivots.size, turns:(turns + ref.turns + 4*k + signs.turns(x)) & 15, offset,
       constraintMask:hex((bit(circuit.n)-1n) ^ ref.support), target:hex(t), summary,
-      rotations:rotations.map(op => ({
-        theta:op.theta, a:hex(op.output.x), b:hex(op.output.z), k:op.output.k,
-        f:hex(op.x), g:hex(op.z), l:(op.k - 1 + 2*signalParity(op.x & coords)) & 3,
-        kept:!op.omitted,
-      })),
+      rotations:rotations.map(op => {
+        const p = signs.conjugate(op.output);
+        return {theta:op.theta, a:hex(p.x), b:hex(p.z), k:p.k,
+          f:hex(op.x), g:hex(op.z), l:(op.k - 1 + 2*signalParity(op.x & coords)) & 3,
+          kept:!op.omitted};
+      }),
     };
   }
 
@@ -4752,6 +4966,14 @@ function createWidV7(kernelFactory) {
       "Q(s) = SUM_j s_j * (l_j + 2 * dot(g_j, L_(j-1))) mod 4",
       "Allowed means (L_" + m + " AND " + eq.constraintMask + ") = " + eq.target + ".",
       "When the mask is zero all binary choices are allowed.",
+      "",
+      "Phase after all rotations",
+      "For q = 0,1,2,3 let W_q = SUM of PRODUCT_j w_j(s_j) over allowed s with Q(s) = q.",
+      "Keep the signs of the sine and cosine weights. Put R = W_0 - W_2 and I = W_1 - W_3.",
+      "arg A(" + address + ") = " + turns + "*pi/8 + (" + offset + ") + atan2(I,R) mod 2*pi.",
+      "Phase is undefined when R = I = 0. Keep complex amplitudes through any intermediate zeros.",
+      "Two partial labels can be added when they agree on the constraint mask and have",
+      "equal dot(g_k,L) for every remaining rotation k. Add amplitudes before taking the phase.",
       "",
       "Equivalent amplitude updates",
       "At any output word y start from the Clifford reference below.",
@@ -4811,7 +5033,9 @@ function createWidV7(kernelFactory) {
     read.summary = summary;
     read.candidates = (k = 16) => {
       if (!Number.isSafeInteger(k) || k < 0) throw new RangeError("Expected a nonnegative candidate count");
-      return k ? candidates(k) : [];
+      // Ranking a frame already evaluates its candidate words. Bind the
+      // results here so the simulator can display them without a second pass.
+      return k ? candidates(k, read) : [];
     };
     return read;
   }
@@ -6877,7 +7101,9 @@ c = measure q;
   });
 }
 
-if (typeof module !== "undefined" && module.exports) module.exports = createWidV7(require("./kernel.js"));
+// Load the optional WebAssembly kernel only when the legacy polynomial
+// solver asks for it. The direct Oracle also works as a single Node file.
+if (typeof module !== "undefined" && module.exports) module.exports = createWidV7(() => require("./kernel.js")());
 
 </script>
 <script>
@@ -7855,10 +8081,11 @@ h q[23];
   }
   function oracleMethod(row) {
     if (!row) return "Pending";
-    const {method, estimated, omitted, rotations, weighted} = row.summary;
+    const {method, estimated, omitted, rotations, weighted, joint} = row.summary;
     if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
     if (method === "grover") return "Verified Grover circuit";
     if (method === "amplification") return "Verified amplification";
+    if (joint) return "Direct numerical amplitude · coherent sum";
     if (weighted) return "Direct numerical amplitude · complex ratio";
     return row.exact ? "Exact scalar" : "Direct numerical amplitude";
   }
@@ -8167,15 +8394,16 @@ h q[23];
   }
   function showEquation({summary, text}) {
     const {method} = summary;
-    $("equationInfo").textContent = method === "amplification" ?
+    $("equationInfo").textContent = summary.estimated ? estimateNotice(summary) :
+      method === "amplification" ?
       `Verified amplitude amplification · target ${summary.marked} · ${summary.iterations} iteration(s) · ${summary.ancillas} restored workspace qubits` :
       method === "grover" ?
       `Grover · ${summary.data} data qubits · ${summary.ancillas} restored workspace qubits` +
       (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] in |−⟩`) +
       ` · ${summary.marked} marked · ${summary.iterations} iteration(s)` :
-      summary.estimated ? estimateNotice(summary) :
       `Direct read · ${summary.active} active bits · all ${summary.rotations} residual rotations retained` +
-      (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "");
+      (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "") +
+      (summary.joint ? ` · ${summary.joint} handled by coherent summation` : "");
     $("equationText").textContent = text;
     $("savePhase").hidden = method !== "signal";
     $("equationText").scrollTop = 0;

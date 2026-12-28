@@ -68,6 +68,8 @@
         <label for="signalBits">Oracle limit</label>
         <select id="signalBits" title="Maximum active bits per table. Each extra bit doubles memory and work.">
           <option value="0">0 bits</option>
+          <option value="2">2 bits</option>
+          <option value="12">12 bits</option>
           <option value="14">14 bits</option>
           <option value="16">16 bits</option>
           <option value="18">18 bits</option>
@@ -238,7 +240,7 @@
         <details id="oracleMath">
           <summary>About this reader</summary>
           <p>Arch reads the original gates once for the selected input. The simulator, inspector and Oracle share the resulting complex amplitudes and probabilities.</p>
-          <p>Clifford gates determine a reference state. The Oracle applies commuting diagonal phases at the requested address. It uses complex ratios for eligible rotations that exceed the table limit, including repeated rotations with the same shift.</p>
+          <p>Clifford gates determine a reference state. The Oracle applies commuting diagonal phases at the requested address. It can track a repeated shift by a complex ratio. For overlapping shifts, it adds amplitudes when all later rotations and the final address treat their histories identically.</p>
           <p>The Oracle limit controls each rotation table. The default is 20 bits, up to 16 MiB per numerical table. Each extra bit doubles that memory. Clear Allow estimates to require every rotation.</p>
           <p>When a rotation does not fit, an estimate keeps its Clifford part. Even a normalized estimate can have an incorrect phase or probability. A wider table can improve the answer but does not guarantee accuracy.</p>
         </details>

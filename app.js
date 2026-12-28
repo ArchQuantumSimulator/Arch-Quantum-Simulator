@@ -428,10 +428,11 @@ h q[23];
   }
   function oracleMethod(row) {
     if (!row) return "Pending";
-    const {method, estimated, omitted, rotations, weighted} = row.summary;
+    const {method, estimated, omitted, rotations, weighted, joint} = row.summary;
     if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
     if (method === "grover") return "Verified Grover circuit";
     if (method === "amplification") return "Verified amplification";
+    if (joint) return "Direct numerical amplitude · coherent sum";
     if (weighted) return "Direct numerical amplitude · complex ratio";
     return row.exact ? "Exact scalar" : "Direct numerical amplitude";
   }
@@ -740,15 +741,16 @@ h q[23];
   }
   function showEquation({summary, text}) {
     const {method} = summary;
-    $("equationInfo").textContent = method === "amplification" ?
+    $("equationInfo").textContent = summary.estimated ? estimateNotice(summary) :
+      method === "amplification" ?
       `Verified amplitude amplification · target ${summary.marked} · ${summary.iterations} iteration(s) · ${summary.ancillas} restored workspace qubits` :
       method === "grover" ?
       `Grover · ${summary.data} data qubits · ${summary.ancillas} restored workspace qubits` +
       (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] in |−⟩`) +
       ` · ${summary.marked} marked · ${summary.iterations} iteration(s)` :
-      summary.estimated ? estimateNotice(summary) :
       `Direct read · ${summary.active} active bits · all ${summary.rotations} residual rotations retained` +
-      (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "");
+      (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "") +
+      (summary.joint ? ` · ${summary.joint} handled by coherent summation` : "");
     $("equationText").textContent = text;
     $("savePhase").hidden = method !== "signal";
     $("equationText").scrollTop = 0;
