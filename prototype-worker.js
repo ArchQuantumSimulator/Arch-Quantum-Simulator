@@ -13,6 +13,44 @@ function archPythonWorker() {
     try { return await import(url); }
     finally { URL.revokeObjectURL(url); }
   }
+  // The Python planner describes a shared axis by one bit in each input.
+  // Work directly on interleaved complex doubles in Pyodide's linear memory.
+  function offsets(bits) {
+    const out = new Uint32Array(1 << bits.length);
+    let size = 1;
+    for (const bit of bits) {
+      for (let j = 0; j < size; ++j) out[size+j] = out[j] | (bit << 1);
+      size *= 2;
+    }
+    return out;
+  }
+  function contract(left, right, dest, spec) {
+    const [shared, pa, pb] = JSON.parse(spec);
+    const ka = offsets(pa.slice(0, shared)), kb = offsets(pb.slice(0, shared));
+    const rows = offsets(pa.slice(shared)), cols = offsets(pb.slice(shared));
+    const buffers = [];
+    try {
+      for (const arg of [left, right, dest]) buffers.push(arg.getBuffer("f64"));
+      const [a, b, out] = buffers.map(buffer => buffer.data);
+      let pos = 0;
+      for (let j = 0; j < cols.length; ++j) {
+        const y = cols[j];
+        for (let i = 0; i < rows.length; ++i) {
+          const x = rows[i];
+          let re = 0, im = 0;
+          for (let k = 0; k < ka.length; ++k) {
+            const u = x | ka[k], v = y | kb[k];
+            re += a[u]*b[v] - a[u+1]*b[v+1];
+            im += a[u]*b[v+1] + a[u+1]*b[v];
+          }
+          out[pos++] = re;
+          out[pos++] = im;
+        }
+      }
+    } finally {
+      for (const view of buffers) view.release();
+    }
+  }
   async function setup(bundle, source, start, wrapper) {
     const files = {};
     await Promise.all(Object.keys(bundle).map(async name => {
@@ -31,34 +69,17 @@ function archPythonWorker() {
       ["pyodide.mjs", "pyodide.asm.mjs"].map(name => moduleFrom(files[name])));
     const py = await loadPyodide({indexURL, packageBaseUrl:indexURL, createPyodideModule,
       lockFileContents:new TextDecoder().decode(files["pyodide-lock.json"])});
-    for (const name of ["widv7.py", "reader.py", "pin_plan.py"]) py.FS.writeFile(name, files[name]);
+    for (const name of ["widv7.py", "reader.py", "pin_plan.py", "path_plan.py", "bond_plan.py"]) py.FS.writeFile(name, files[name]);
     for (const name of Object.keys(files)) delete files[name];
     py.globals.set("arch_qasm", source);
     py.globals.set("arch_basis", start);
     py.globals.set("arch_wrapper", JSON.stringify(wrapper ?? null));
     const digest = py.runPython("import reader, json\nreader.SNAPSHOT");
     self.postMessage({type:"verified", digest});
-    py.globals.set("arch_progress", (done, total, pins, step, steps, phase) =>
-      self.postMessage({type:"progress", done, total, pins, step, steps, phase}));
-    // Run the same equation engine as the simulator in this worker. A cut
-    // refers to Python's masks, which may differ from the displayed circuit.
-    const engine = createWidV7();
-    let poly, pivot, solve;
-    py.globals.set("arch_solve", (payload, address, index, preferred, forced) => {
-      if (payload) {
-        const [n, hidden, power, factors] = JSON.parse(payload);
-        poly = new engine.OutputPolynomial(n, hidden, power,
-          factors.map(f => f.map(([c, m]) => [c, BigInt(m)])));
-        solve = null;
-      }
-      if (!solve || pivot !== index) {
-        solve = engine.pinSolver(poly, index);
-        pivot = index;
-      }
-      const result = solve(BigInt(address), preferred, forced);
-      return result ? JSON.stringify([result.real, result.imag].map(z => engine.formatNumber(z, 17))) : "";
-    });
-    const n = py.runPython("arch_reader = reader.Reader(arch_qasm, arch_basis, json.loads(arch_wrapper), progress=arch_progress, solver=reader.BrowserSolver(arch_solve))\narch_reader.n");
+    py.globals.set("arch_contract", contract);
+    py.globals.set("arch_progress", (done, total, part, cuts, stage) =>
+      self.postMessage({type:"progress", done, total, part, cuts, stage}));
+    const n = py.runPython("arch_reader = reader.Reader(arch_qasm, arch_basis, json.loads(arch_wrapper), progress=arch_progress, bond_kernel=arch_contract)\narch_reader.n");
     self.postMessage({type:"ready", n});
     return py;
   }
@@ -79,7 +100,7 @@ function archPythonWorker() {
 }
 
 function localAmplitudeOracle({source, start, wrapper}, receive) {
-  const code = createWidV7.toString() + "\n(" + archPythonWorker.toString() + ")()";
+  const code = "(" + archPythonWorker.toString() + ")()";
   const url = URL.createObjectURL(new Blob([code], {type:"text/javascript"}));
   let worker;
   try { worker = new Worker(url, {name:"Arch · WidV7 prototype · Python"}); }

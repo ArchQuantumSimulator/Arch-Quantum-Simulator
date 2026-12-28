@@ -22,7 +22,7 @@ if (process.argv[2]) {
 }
 
 const files = {};
-for (const name of ["widv7.py", "reader.py", "pin_plan.py"]) {
+for (const name of ["widv7.py", "reader.py", "pin_plan.py", "path_plan.py", "bond_plan.py"]) {
   const source = fs.readFileSync(here("prototype/" + name));
   const digest = crypto.createHash("sha256").update(source).digest("hex");
   if (name === "widv7.py" && digest !== "a2d4cabe6925ace8c514116a58aa722e151f8573bc1c7f76cc0f85b7e2ac6521")

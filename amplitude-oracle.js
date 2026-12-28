@@ -1,92 +1,101 @@
-// A circuit owns one Python worker and completed rows.
-function oracleCircuit(engine, source, start) {
-  const [n, gates] = engine._parse(source);
-  if (start < 0n || start >= 1n << BigInt(n)) throw Error("Expected an unsigned " + n + "-bit input");
-  const local = {n, start, source};
-  // Earlier Arch exports add an inverse circuit and clean reflection ladders.
-  // Use their small preparation only if every gate and reversal matches.
-  const original = start === 0n && engine.matchAmplification(n, gates);
-  if (original) {
-    local.source = ["OPENQASM 3.0;", 'include "stdgates.inc";', "qubit[" + original.n + "] q;",
-      ...original.gates.flatMap(g => engine.qasmGate(g))].join("\n");
-    local.start = original.start;
-    local.wrapper = {marked:String(original.marked), width:n, data:original.n, iterations:original.iterations};
-  }
-  return local;
-}
+// A session owns one gate reader for the current source and input. The
+// simulator, inspector and Oracle all see the same completed scalar rows.
+function createAmplitudeOracle(engine, source, start, update, receive, options) {
+  const rows = new Map(), inflight = new Set();
+  let circuit, worker, compiled = false, initialized = false, probe = [], wanted = [];
+  const session = {rows, build, query, inspect, exportPhase, stop, error:"", busy:false, paused:false,
+    building:false, current:null, summary:null,
+    get circuit() {
+      if (!circuit) {
+        const [n] = engine._parse(source);
+        if (start < 0n || start >= 1n << BigInt(n)) throw Error("Expected an unsigned " + n + "-bit input");
+        circuit = {n, start};
+      }
+      return circuit;
+    }};
 
-function createAmplitudeOracle(engine, source, start, update) {
-  const circuit = oracleCircuit(engine, source, start);
-  const rows = new Map();
-  let worker = null, ready = false, wanted = [], batch = [];
-  const session = {circuit, rows, query, stop, digest:"", error:"", busy:false, paused:false,
-    current:null, progress:null};
+  function build() {
+    worker = localSimulator(onSimulation);
+    session.building = true;
+    worker.send({type:"build", source, basis:String(start), options});
+    initialized = true;
+  }
+
+  function onSimulation(data) {
+    if (data.summary) session.summary = data.summary;
+    if (data.type === "compiled") {
+      compiled = true;
+      circuit = {n:data.stats.n, start};
+    } else if (data.type === "row" || data.type === "address") {
+      const x = String(data.address);
+      inflight.delete(x);
+      rows.set(x, {address:x, short:data.short[0], full:data.full[0], exact:data.exact[0], summary:data.summary});
+      if (data.type === "address") return schedule();
+    } else if (data.type === "results") {
+      session.building = false;
+    } else if (data.type === "error") {
+      const building = session.building;
+      session.error = data.message;
+      stop();
+      if (building) receive(data);
+      if (circuit) update(session);
+      return;
+    }
+    receive(data);
+    if (session.busy && (data.type === "results" || data.type === "row")) schedule();
+  }
 
   function stop() {
-    worker?.terminate();
+    worker?.stop();
     worker = null;
-    ready = false;
-    session.busy = false;
+    initialized = false;
+    inflight.clear();
+    session.building = session.busy = false;
     session.paused = true;
-    session.current = session.progress = null;
-  }
-
-  function launch() {
-    session.digest = "";
-    const instance = localAmplitudeOracle(circuit, data => {
-      if (instance !== worker) return; // A stopped interpreter may still have queued messages.
-      if (data.type === "error") {
-        session.error = data.message;
-        stop();
-      } else if (data.type === "verified") session.digest = data.digest;
-      else if (data.type === "ready") ready = true;
-      else if (data.type === "progress") {
-        session.progress = data;
-        update(session, true);
-        return;
-      } else if (data.type === "result") {
-        // Preserve the integer numerator across the Python/JSON boundary.
-        if (data.exact) {
-          const {numerator, power} = data.exact, a = BigInt(numerator);
-          data.exact = {coefficients:[a, 0n, 0n, 0n], power, whole:a*a, root:0n, exponent:power, zeta:false};
-        }
-        rows.set(data.address, data);
-        session.current = session.progress = null;
-      }
-      schedule();
-    });
-    worker = instance;
+    session.current = null;
+    probe = wanted = [];
   }
 
   function schedule() {
-    // Let the active read finish. Explicit requests go ahead of the rest of
-    // the automatic batch. A cached address never needs another dispatch.
-    const next = [...wanted, ...batch].find(x => !rows.has(x));
-    session.busy = !session.paused && (session.current !== null || next !== undefined);
-    try {
-      if (session.busy && !worker) launch();
-      if (ready && session.current === null && next !== undefined) {
-        session.current = next;
-        // Publish the previous row and the new active address before issuing
-        // the only outstanding read to this interpreter.
-        update(session);
-        if (session.current === next) worker.postMessage({type:"read", address:next});
-        return;
+    const pending = [...new Set([...probe, ...wanted])].filter(x => !rows.has(x));
+    session.current = pending[0] ?? null;
+    session.busy = pending.length > 0;
+    const addresses = pending.filter(x => !inflight.has(x));
+    if (!session.building && addresses.length) {
+      try {
+        const init = initialized ? {} : {source, basis:String(start), options};
+        worker ??= localSimulator(onSimulation);
+        for (const x of addresses) inflight.add(x);
+        worker.send({type:"addresses", addresses, describe:compiled, ...init});
+        initialized = true;
+      } catch (error) {
+        return onSimulation({type:"error", message:error.message});
       }
-    } catch (error) {
-      stop();
-      session.error = error.message;
     }
     update(session);
   }
 
-  function query(words, automatic = false) {
+  function inspect(address) {
+    probe = [address];
     session.paused = false;
     session.error = "";
-    if (automatic) batch = words;
-    else wanted = words;
+    schedule();
+  }
+
+  function exportPhase(address) {
+    try {
+      worker ??= localSimulator(onSimulation);
+      worker.send({type:"phaseEquation", address, source, basis:String(start), options});
+    } catch (error) {
+      receive({type:"phaseEquation", error:error.message});
+    }
+  }
+
+  function query(words) {
+    session.paused = false;
+    session.error = "";
+    wanted = words;
     schedule();
   }
   return session;
 }
-if (typeof module !== "undefined" && module.exports) module.exports = {oracleCircuit};

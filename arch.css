@@ -333,6 +333,25 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
 }
 .basis-field:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 3px #31d8ff0f; }
 #basis { width: 100%; height: 36px; padding: 0; outline: none; border: 0; color: #e2edff; background: transparent; }
+.oracle-settings {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 clamp(10px, 1.25vw, 18px) 12px;
+  color: var(--medium);
+  font-size: 12px;
+}
+.oracle-settings select {
+  font: inherit;
+  color: var(--text);
+  border: 1px solid #2b3c54;
+  background: #080f1a;
+  border-radius: 6px;
+  padding: 4px;
+}
+.oracle-settings label:last-child { display: flex; gap: 5px; align-items: center; margin-left: auto; }
+#allowEstimates { margin: 0; accent-color: var(--mint); }
 
 .output {
   display: grid;
@@ -628,15 +647,13 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
 #oracleList th { background: #111d2e; }
 #oracleList td:first-child { color: var(--muted); }
 #oracleList td:nth-child(3), #oracleList td:last-child { color: var(--mint); }
-#oracleList small { display: block; font: 12px/1.55 var(--mono); color: var(--medium); }
+#oracleList small { display: block; white-space: normal; overflow-wrap: anywhere; font: 12px/1.55 var(--mono); color: var(--medium); }
 #oracleDialog details p { font-size: 13px; margin: 7px 0; }
-#oracleHash { display: block; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
-#oracleNote, #answer .pin-note {
+#answer .path-note {
   margin-top: 12px;
   font: 13px/1.55 var(--sans);
   color: var(--medium);
 }
-.branch-zero { color: var(--warn); }
 #equationInfo { margin-top: 8px; color: var(--medium); font-size: 12px; }
 #addressSum, #equationText {
   max-height: 26dvh;

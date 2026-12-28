@@ -9,11 +9,7 @@
   <title>Arch · Quantum Simulator</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="arch.css">
-  <script src="kernel.js" defer></script>
   <script src="widv7.js" defer></script>
-  <script src="prototype/runtime.js" defer></script>
-  <script src="prototype/source.js" defer></script>
-  <script src="prototype-worker.js" defer></script>
   <script src="amplitude-oracle.js" defer></script>
   <script src="simulator.js" defer></script>
   <script src="circuit.js" defer></script>
@@ -67,6 +63,22 @@
         <label for="basis">Basis input</label>
         <button class="icon-btn mini" id="basisHelp" title="Input format and qubit order" aria-label="Input format and qubit order" data-icon="info"></button>
         <div class="basis-field"><span>|</span><input id="basis" value="0" placeholder="0" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="basis-note"><span>⟩</span></div>
+      </div>
+      <div class="oracle-settings">
+        <label for="signalBits">Oracle limit</label>
+        <select id="signalBits" title="Maximum active bits per table. Each extra bit doubles memory and work.">
+          <option value="0">0 bits</option>
+          <option value="14">14 bits</option>
+          <option value="16">16 bits</option>
+          <option value="18">18 bits</option>
+          <option value="19">19 bits</option>
+          <option value="20" selected>20 bits</option>
+          <option value="21">21 bits</option>
+          <option value="22">22 bits</option>
+          <option value="23">23 bits</option>
+          <option value="24">24 bits</option>
+        </select>
+        <label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" checked>Allow estimates</label>
       </div>
     </section>
     <div id="split" role="separator" aria-label="Editor width" tabindex="0" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="56" aria-valuenow="33"></div>
@@ -148,7 +160,7 @@
           </div>
           <div class="empty" id="resultEmpty">Run a circuit to see its results</div>
         </div>
-        <div class="result-note"><span data-icon="info"></span><span id="caption">Candidate estimates · Qubit 0 is the rightmost bit.</span></div>
+        <div class="result-note"><span data-icon="info"></span><span id="caption">Candidate addresses · Qubit 0 is the rightmost bit.</span></div>
       </section>
     </div>
   </main>
@@ -168,7 +180,7 @@
       <button class="icon-btn" data-close aria-label="Close" data-icon="close"></button>
     </div>
     <div class="modal-body">
-      <p>Evaluate any output address directly from the current polynomial.</p>
+      <p>Evaluate any output address from the original circuit.</p>
       <form id="probeForm">
         <label for="address">Basis address</label>
         <div class="inline-form">
@@ -180,10 +192,13 @@
       <div id="answer" aria-live="polite"></div>
       <button type="button" class="button compact" id="oneOracle" hidden><span data-icon="target"></span>Query with amplitude oracle</button>
       <details id="contracted" hidden>
-        <summary>Contracted equation</summary>
+        <summary>Oracle result</summary>
         <div id="equationInfo"></div>
         <pre id="equationText" tabindex="0"></pre>
-        <button class="button" id="saveEquation"><span data-icon="download"></span>Download equation</button>
+        <div class="oracle-actions">
+          <button class="button compact" id="saveEquation"><span data-icon="download"></span>Download result</button>
+          <button class="button compact" id="savePhase"><span data-icon="download"></span>Download phase equation</button>
+        </div>
       </details>
       <details id="formula" hidden>
         <summary>Original Walsh sum</summary>
@@ -194,7 +209,7 @@
   </dialog>
   <dialog id="oracleDialog" class="modal" aria-labelledby="oracleTitle">
     <div class="panel-head">
-      <div class="title"><span data-icon="target"></span><h2 id="oracleTitle">WidV7 prototype oracle</h2></div>
+      <div class="title"><span data-icon="target"></span><h2 id="oracleTitle">Amplitude oracle</h2></div>
       <button class="icon-btn" data-close aria-label="Close" data-icon="close"></button>
     </div>
     <div class="modal-body">
@@ -210,22 +225,22 @@
         <div class="oracle-actions">
           <button class="button compact" id="oracleStop" hidden><span data-icon="stop"></span>Stop</button>
           <button class="button compact" id="oracleOrder" hidden>Sort by probability</button>
+          <button class="button compact" id="copyOracle" disabled><span data-icon="copy"></span>Copy results</button>
           <button class="button compact" id="saveOracle"><span data-icon="download"></span>Results TSV</button>
         </div>
         <div id="oracleMeta"></div>
         <div id="oracleList" tabindex="0">
           <table aria-label="Oracle results">
-            <thead><tr><th title="Original query index">Index</th><th>Address</th><th id="oracleHeading">Prototype amplitude · estimate</th><th id="oracleProbability">Est. probability</th></tr></thead>
+            <thead><tr><th title="Original query index">Index</th><th>Address</th><th id="oracleHeading">Amplitude</th><th id="oracleProbability">Probability</th></tr></thead>
             <tbody id="oracleRows"></tbody>
           </table>
         </div>
-        <p id="oracleNote" hidden>Heuristic pins omit branches. The estimate can differ in magnitude, phase or sign from the full amplitude.</p>
         <details id="oracleMath">
           <summary>About this reader</summary>
-          <p>Arch runs the original <code>widv7.py</code> locally. Before it drops a branch, Arch uses the proposed sign to split the equation. A full contraction adds the contributions of all live branches before computing probability. A branch can be skipped when a factor proves its contribution is zero.</p>
-          <p>Arch cancels matching inverse gates when nothing intervenes on their wires. After cancellation or for circuits with CCX or CCZ, it can track a small set of occupied states exactly if only H, X, CX, CCX, Z, CZ and CCZ remain. These rows show the exact expression below the rounded decimal.</p>
-          <p>If the full sum exceeds the work budget, Arch can still estimate it by fixing signs and summing the remaining ones. A zero after a heuristic pin leaves the full value unresolved. Each query reuses tables whose input bits stayed the same when possible.</p>
-          <p>Verified SHA-256</p><code id="oracleHash"></code>
+          <p>Arch reads the original gates once for the selected input. The simulator, inspector and Oracle share the resulting complex amplitudes and probabilities.</p>
+          <p>Clifford gates determine a reference state. The Oracle applies commuting diagonal phases at the requested address. It uses complex ratios for eligible rotations that exceed the table limit, including repeated rotations with the same shift.</p>
+          <p>The Oracle limit controls each rotation table. The default is 20 bits, up to 16 MiB per numerical table. Each extra bit doubles that memory. Clear Allow estimates to require every rotation.</p>
+          <p>When a rotation does not fit, an estimate keeps its Clifford part. Even a normalized estimate can have an incorrect phase or probability. A wider table can improve the answer but does not guarantee accuracy.</p>
         </details>
       </div>
     </div>
@@ -245,13 +260,11 @@
       <h3>Circuit and results</h3>
       <p>Logical shows the original gates. Routed schedules independent gates in parallel on the ring and reuses placements until a barrier or the end. Depth counts ring layers. Swaps counts only the moves the router inserts.</p>
       <p>Arrows at the top and bottom connect the ends of the ring. Hover over a gate to see its logical qubits and physical sites. For long routes, click or drag the overview to move across layers and sites. Blue marks routing swaps and green marks circuit gates.</p>
-      <p>Amplitudes shows up to 16 projected addresses. Arch substitutes the bits of each address, solves parity constraints and collects phases. It builds all the contracted equations before solving them. Click a row to inspect its equation or the original Walsh sum. You can download either one.</p>
-      <h3>WidV7 prototype oracle</h3>
-      <p>Choose Oracle to query up to 16 addresses directly in the original Python prototype. Arch runs the same reader automatically when a contracted equation exceeds the work budget. You can inspect and export each result as it arrives.</p>
-      <p>Arch uses proposed pins to split a sum into branches. Full contraction includes every live branch. If the work exceeds the budget, Arch can estimate the amplitude on a selected branch. The ≈ symbol marks estimates.</p>
-      <p>Existing Grover circuits still run as written. Arch checks the gates and scratch cleanup before using any closed form.</p>
-      <p>Each F is a scalar function. Its arguments are the parities shared with other factors. The counter tracks terms evaluated for the current address. An equation can be short and still take exponential work to solve.</p>
-      <p>Stop keeps the equations and completed values. The inspector also shows exact coefficients and probability when the calculation stays in the eighth-root basis.</p>
+      <p>Amplitudes shows up to 16 candidate addresses. Click a row to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
+      <h3>Amplitude oracle</h3>
+      <p>Choose Oracle to query up to 16 addresses, even before running a simulation. Arch prepares one reader from the original gates and shares its values with the inspector and simulation.</p>
+      <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. An estimate means some rotations were approximated. Its phase and probability can differ substantially from those of the input circuit.</p>
+      <p>Arch verifies Grover gates and scratch cleanup before using a closed form. Stop keeps any completed values.</p>
       <p>When the batch finishes, candidates appear in descending probability order. The oracle keeps the original query index when sorting. The bounded search can miss a global peak. The bars are relative to the largest listed probability. Decimal values are subject to floating-point rounding.</p>
       <p>Positions shows the first 16 factors in storage order. Polynomial shows the complete expression. Copy or download the selected view to keep full precision.</p>
       <h3>Keyboard shortcuts</h3>

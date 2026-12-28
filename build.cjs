@@ -1,6 +1,5 @@
 // Rebuild the single-file offline edition with plain Node. No npm packages.
 "use strict";
-require("./build-prototype.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const read = name => fs.readFileSync(path.join(__dirname, name), "utf8");

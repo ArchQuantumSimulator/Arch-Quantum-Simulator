@@ -282,12 +282,12 @@ h q[23];
   const fileNames = {amps: "amplitudes.tsv", positions: "positions.tsv", polynomial: "polynomial.txt"};
   const controls = [...document.querySelectorAll('[role="tab"]')];
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-  let simulation = null, compiled = null, results = null, parts = null;
+  let compiled = null, results = null, parts = null;
   let candidates = null, rankedCandidates = null, probed = null;
-  let oracleSession = null, oracleTargets = [], automaticOracle = false, oracleByProbability = false;
+  let oracleSession = null, oracleTargets = [], oracleByProbability = false;
   const partial = new Map(), equations = new Map();
   let current = "amps", running = false, filename = "", initial = "";
-  let toastTimeout = null, request = 0, fileRequest = 0;
+  let toastTimeout = null, fileRequest = 0;
 
   if (mac) {
     for (const key of document.querySelectorAll("kbd")) key.textContent = key.textContent.replace("Ctrl", "⌘");
@@ -304,6 +304,8 @@ h q[23];
   function notify(text, error = false) {
     clearTimeout(toastTimeout);
     const toast = $("toast");
+    const owner = $("oracleDialog").open ? $("oracleDialog") : document.body;
+    if (toast.parentElement !== owner) owner.append(toast);
     toast.textContent = text;
     toast.hidden = false;
     toast.classList.toggle("error", error);
@@ -424,64 +426,35 @@ h q[23];
     if (!re) return escape(z);
     return `${re}<span class="operator">${op === "-" ? "−" : "+"}</span><span class="imaginary">${im}i</span>`;
   }
-  // A vanishing branch after a heuristic choice says nothing conclusive
-  // about branches omitted from the sum. Preserve the value in the export.
-  function branchZero(row) {
-    return row && row.pins > row.forced + row.conflicts && probabilityData(row.full[3]).log === -Infinity;
-  }
-  function isEstimate(row) {
-    return row && !row.exact && !row.feedback;
-  }
   function oracleMethod(row) {
-    return row?.exact ? "Exact sparse simulation" : row?.feedback ? "Full contraction" :
-      row ? "WidV7 prototype estimate" : "pending";
+    if (!row) return "Pending";
+    const {method, estimated, omitted, rotations, weighted} = row.summary;
+    if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
+    if (method === "grover") return "Verified Grover circuit";
+    if (method === "amplification") return "Verified amplification";
+    if (weighted) return "Direct numerical amplitude · complex ratio";
+    return row.exact ? "Exact scalar" : "Direct numerical amplitude";
   }
-  function pinSummary(row) {
-    if (row.feedback) {
-      const cut = row.feedback;
-      const signs = cut.indices.map(j => "u[" + j + "]").join(", ");
-      const detail = cut.indices.length > 1 ? cut.branches + " live branches summed" :
-        cut.branches === 1 ? "zero branch pruned" : "both signs summed";
-      return "Full contraction · " + (cut.solver === "equation" ? "Equation solver" : "Python solver") +
-        " · " + signs + " of " + cut.hidden + " signs · " + detail;
-    }
-    const guesses = row.pins - row.forced - row.conflicts;
-    const pieces = [row.pins + " pin events"];
-    if (row.branch_signs !== undefined) pieces.push(row.branch_signs + " signs summed after pinning");
-    if (row.changes.length) pieces.push(row.changes.length + " corrected");
-    if (row.conflicts) pieces.push(row.conflicts + " conflicting");
-    pieces.push(guesses + " heuristic");
-    return pieces.join(" · ");
+  function estimateNotice(summary) {
+    return `Estimate · ${summary.active} active bits · ${summary.omitted} of ${summary.rotations} residual rotations omitted. Phase and probability may be inaccurate.`;
   }
-  function signChanges(row) {
-    return row.changes.map(([index, value]) => "u[" + index + "] = " + (value < 0 ? "−1" : "+1")).join(", ");
-  }
+  // Preserve the existing TSV columns for consumers of older exports.
   function exportPins(row) {
-    return row ? [row.pins, row.forced, row.changes.length, signChanges(row), row.exact ? "Exact" :
-      row.feedback ? pinSummary(row) : branchZero(row) ? "Zero on selected branch" : "Estimate"] :
-      ["", "", "", "", ""];
+    return row ? [0, 0, 0, "", row.summary.estimated ? "Estimate" : row.exact ? "Exact" : "Numerical"] : ["", "", "", "", ""];
   }
   const pinColumns = "Pin events\tForced signs\tCorrected signs\tCorrections\tPrototype status";
   function shortAddress(x) {
     return x.length > 16 ? x.slice(0, 6) + "…" + x.slice(-6) : x;
   }
   function rankByProbability(rows, probabilityOf) {
-    // Stable ties retain their original order. A zero on a pinned branch
-    // leaves the full probability unresolved, so it follows even known zeros.
-    return rows.sort((a, b) => {
-      const p = probabilityOf(a), q = probabilityOf(b);
-      if (p == null || q == null) return Number(p == null) - Number(q == null);
-      return engine.compareProbabilityText(q, p);
-    });
+    // Stable ties retain their original query order.
+    return rows.sort((a, b) => engine.compareProbabilityText(probabilityOf(b), probabilityOf(a)));
   }
   function renderRows() {
     if (!results && candidates.length && candidates.every(([x]) => partial.has(x))) {
       // Keep the original list for the oracle's query indices, including
       // when its dialog first opens after the batch has already finished.
-      rankedCandidates = rankByProbability(candidates.slice(), ([x]) => {
-        const row = partial.get(x);
-        return branchZero(row.readout) ? null : row.full[0][3];
-      });
+      rankedCandidates = rankByProbability(candidates.slice(), ([x]) => partial.get(x).full[0][3]);
       hideTip();
       view();
     }
@@ -499,17 +472,14 @@ h q[23];
         return start + `<td class="sum-link">A(${addr}) <span>${equations.has(x) ? "Equation" : "View sum"} ↗</span></td>
           <td class="sum-prob">|A(${addr})|²</td></tr>`;
       }
-      if (branchZero(done?.readout)) {
-        return start + '<td class="branch-zero">0 on selected branch</td><td class="sum-prob">Unresolved</td></tr>';
-      }
       const {label, log} = probabilityData((results?.full[i] ?? done.full[0])[3]);
       const width = log === -Infinity ? 0 : Math.min(100, 100 * 10 ** (log - peak));
-      const prefix = isEstimate(done?.readout) ? "≈ " : "";
-      return start + `<td>${prefix + amplitudeMarkup(amp ?? done.short[0][2])}</td>
-        <td><div class="prob"><div class="track"><div class="fill" style="width:${width}%"></div></div><span class="percent">${prefix}${label}</span></div></td></tr>`;
+      return start + `<td>${amplitudeMarkup(amp ?? done.short[0][2])}</td>
+        <td><div class="prob"><div class="track"><div class="fill" style="width:${width}%"></div></div><span class="percent">${label}</span></div></td></tr>`;
     }).join("");
     $("badge").hidden = !rows.length;
     $("badge").textContent = rows.length;
+    if (current === "amps") setExportEnabled();
   }
   $("ampRows").onpointermove = event => {
     if (event.pointerType === "touch") return;
@@ -517,10 +487,9 @@ h q[23];
     if (!cell) return;
     const row = (results?.full ?? rankedCandidates ?? candidates)[Number(cell.parentElement.dataset.row)];
     const values = partial.get(row[0])?.full[0] ?? row;
-    const readout = partial.get(row[0])?.readout;
-    const text = cell.cellIndex >= 2 && readout ? (branchZero(readout) ?
-      "Zero on the selected branch. The full amplitude is unresolved." : oracleMethod(readout) + " " + values[cell.cellIndex]) :
-      values[cell.cellIndex] ?? `Open the exact expression for A(${values[0]})`;
+    const readout = oracleSession?.rows.get(row[0]);
+    const text = cell.cellIndex >= 2 && readout ? oracleMethod(readout) + " " + values[cell.cellIndex] :
+      values[cell.cellIndex] ?? `Inspect A(${values[0]})`;
     showTip(text.length > 680 ? text.slice(0, 335) + "…" + text.slice(-335) : text, event);
   };
   $("ampRows").onpointerleave = hideTip;
@@ -533,8 +502,8 @@ h q[23];
   function showCompiled(data) {
     compiled = data;
     const {n, depth, swaps, hidden, power, factors} = data.stats;
-    // The worker may spend a long time on one number. Keep the signed
-    // polynomial available for display, export and arbitrary addresses.
+    // Keep the signed polynomial for display and export. The worker
+    // prepares its separate address lookup from the logical gates.
     compiled.poly = new engine.OutputPolynomial(n, hidden, power, data.terms);
     [n, depth, swaps, hidden, factors].forEach((n, i) => {
       $(stats[i]).textContent = n.toLocaleString("en-US");
@@ -554,6 +523,11 @@ h q[23];
       el.textContent = parts.join("\n\n  × ");
     }
   }
+  function setExportEnabled() {
+    const ready = current === "amps" ? results?.full.length || partial.size :
+      current === "positions" ? compiled?.listing.length : parts;
+    $("copy").disabled = $("save").disabled = !ready;
+  }
   function view() {
     if (current === "polynomial" && compiled && !parts) {
       parts = Array.from(compiled.poly.parts());
@@ -561,9 +535,9 @@ h q[23];
     }
     const hasResult = current === "amps" ? (results?.short ?? candidates)?.length :
       current === "positions" ? compiled?.listing.length : parts;
-    $("copy").disabled = $("save").disabled = !hasResult;
+    setExportEnabled();
     $("inspect").disabled = !compiled;
-    $("scoreInfo").hidden = !candidates?.length || Boolean(results);
+    $("scoreInfo").hidden = !candidates?.length || Boolean(results && !results.summary.estimated);
     const empty = $("resultEmpty");
     empty.hidden = Boolean(hasResult);
     if (!hasResult && !empty.classList.contains("error")) {
@@ -573,7 +547,7 @@ h q[23];
     }
     const caption = $("caption");
     if (current === "amps") caption.textContent = candidates && !results ?
-      (rankedCandidates ? "≈ marks oracle estimates · Select a row for its exact expression." :
+      (rankedCandidates ? "Highest probability first · Select a row to inspect its amplitude." :
         "Candidate order · Results sort by probability when complete.") :
       "Up to 16 candidates · Qubit 0 is the rightmost bit.";
     if (current === "positions") caption.textContent = "The first 16 Walsh factors in storage order.";
@@ -602,11 +576,11 @@ h q[23];
     };
   });
 
-  let clockTimer;
+  let clockTimer, started;
   function busy(active, elapsed = 0) {
     clearInterval(clockTimer);
     if (active) {
-      const started = performance.now() - elapsed;
+      started = performance.now() - elapsed;
       clockTimer = setInterval(() => {
         $("duration").textContent = ((performance.now() - started) / 1000).toFixed(1) + " s";
       }, 250);
@@ -620,18 +594,18 @@ h q[23];
     $("results").setAttribute("aria-busy", String(active));
   }
   function invalidate() {
-    if (simulation) simulation.stop();
     clearOracle();
     $("oracleDialog").close();
-    simulation = compiled = results = parts = candidates = rankedCandidates = probed = null;
+    compiled = results = parts = candidates = rankedCandidates = probed = null;
     partial.clear();
     equations.clear();
-    ++request;
     $("probe").close();
     $("addressSum").textContent = "";
     $("equationText").textContent = "";
     $("ampHeading").textContent = "Amplitude";
+    $("probabilityHeading").textContent = "Probability";
     $("scoreText").textContent = "";
+    $("savePhase").disabled = false;
     hideTip();
     drawCircuit(null);
     busy(false);
@@ -644,72 +618,53 @@ h q[23];
   }
   function onEdit() {
     ++fileRequest;
-    if (simulation || compiled || oracleSession || $("resultEmpty").classList.contains("error")) invalidate();
+    if (compiled || oracleSession || $("resultEmpty").classList.contains("error")) invalidate();
     $("changed").hidden = source.value === initial;
     message("Ready to run", "dirty");
   }
   source.oninput = () => { updateLines(); onEdit(); };
   basis.oninput = onEdit;
+  $("signalBits").onchange = $("allowEstimates").onchange = onEdit;
   basis.onkeydown = event => {
     if (event.key === "Enter" && !running) { event.preventDefault(); build(); }
   };
 
   function receive(data) {
-    if (data.type === "compiled") {
+    if (data.type === "phaseEquation") {
+      $("savePhase").disabled = false;
+      if (data.error) notify(data.error, true);
+      else download(`phase-${data.address}.txt`, data.text + "\n");
+      return;
+    } else if (data.type === "compiled") {
       showCompiled(data);
-      message("Polynomial ready · Finding candidates…", "busy");
+      message("Polynomial ready · Preparing the Oracle…", "busy");
     } else if (data.type === "candidates") {
       candidates = data.words.map(x => [String(x), x.toString(2).padStart(compiled.stats.n, "0")]);
       renderRows();
-      $("scoreText").textContent = `${data.reduction.remaining} of ${data.reduction.hidden} hidden signs remain after reduction.`;
-      message(`Reducing ${candidates.length} equations…`, "busy", duration(data.elapsed));
+      $("ampHeading").textContent = data.summary.estimated ? "Est. amplitude" : "Amplitude";
+      $("probabilityHeading").textContent = data.summary.estimated ? "Est. probability" : "Probability";
+      $("scoreText").textContent = data.summary.estimated ? estimateNotice(data.summary) : "Reading amplitudes…";
+      message(`Reading ${candidates.length} amplitudes…`, "busy", duration(data.elapsed));
     } else if (data.type === "equation") {
-      if (data.request !== undefined) {
-        if (data.request === request) showEquation(data);
-        return;
-      }
+      if (!compiled) return;
       equations.set(String(data.address), data);
       if ($("probe").open && probed === data.address) showEquation(data);
-      $("scoreText").textContent = `${equations.size} of ${candidates.length} equations reduced.`;
-      if (equations.size === candidates.length) renderRows();
-      return;
-    } else if (data.type === "contracting") {
-      $("scoreText").textContent = `Solving the contracted equation for A(${data.address}).`;
-      message(`Candidate ${data.index + 1} of ${data.total}`, "busy", duration(data.elapsed));
-      return;
-    } else if (data.type === "contraction") {
-      const count = data.total > 1000000n ? Number(data.total).toExponential(2) : data.total?.toLocaleString();
-      const detail = data.total ? `${data.lanes} worker${data.lanes === 1 ? "" : "s"} · ${data.done.toLocaleString()} / ${count} blocks` :
-        `${data.functions} scalar functions`;
-      $("scoreText").textContent = `Solving A(${data.address}) · ${detail} · ${data.terms.toLocaleString()} terms evaluated`;
       return;
     } else if (data.type === "row") {
       partial.set(String(data.address), data);
       renderRows();
       if ($("probe").open && probed === data.address) readNumber(probed);
       return;
-    } else if (data.type === "pending") {
-      message("WidV7 prototype · Starting offline Python…", "busy", duration(data.elapsed));
-      queryOracle(candidates.map(row => row[0]).filter(x => !partial.has(x)), "automatic");
-      if ($("probe").open && probed !== null) readNumber(probed);
     } else if (data.type === "results") {
       busy(false);
       results = data;
       rankedCandidates = null;
-      $("ampHeading").textContent = "Amplitude";
       partial.clear();
       renderRows();
       const n = data.short.length;
-      message(`Simulation complete · ${n} candidate${n === 1 ? "" : "s"}`, "", duration(data.elapsed));
+      message(`Simulation complete · ${n} ${data.summary.estimated ? "estimate" : "candidate"}${n === 1 ? "" : "s"}`, "", duration(data.elapsed));
       if ($("probe").open && probed !== null) readNumber(probed);
-    } else if (data.type === "address") {
-      if (data.request === request) showAnswer(data.full[0], null, data.exact[0]);
-      return;
     } else if (data.type === "error") {
-      if (data.action === "address") {
-        if (data.request === request) showAnswer(null, data.message);
-        return;
-      }
       busy(false);
       message(data.message, "error");
       $("resultEmpty").className = "empty error";
@@ -731,20 +686,17 @@ h q[23];
     selectTab("amps");
     message("Routing gates and building the polynomial…", "busy");
     try {
-      simulation = localSimulator(receive);
-      simulation.send({type: "build", source: source.value, basis: basis.value});
+      ensureOracle().build();
     } catch (error) {
       receive({type: "error", message: error.message});
     }
   }
   function stop() {
-    if (automaticOracle) { stopOracle(); return; }
     if (compiled && candidates?.length) {
-      simulation.stop();
-      simulation = null;
+      stopOracle();
       busy(false);
-      $("scoreText").textContent = `${partial.size} of ${candidates.length} amplitudes complete. Select any row to see the exact expression.`;
-      message("Contraction stopped", "dirty");
+      $("scoreText").textContent = `${partial.size} of ${candidates.length} amplitudes complete. Select a row to inspect it.`;
+      message("Simulation stopped", "dirty");
       view();
       return;
     }
@@ -753,60 +705,60 @@ h q[23];
   }
   run.onclick = () => running ? stop() : build();
 
-  function askAddress() {
-    ++request;
+  function showOriginalSum() {
+    if (probed !== null && $("formula").open && !$("addressSum").textContent) {
+      $("addressSum").textContent = Array.from(compiled.poly.parts(probed)).join("\n  ");
+      $("addressSum").scrollTop = 0;
+    }
+  }
+  $("formula").ontoggle = showOriginalSum;
+  function askAddress(resume = false) {
     probed = null;
     $("formula").hidden = true;
     $("contracted").hidden = true;
     $("oneOracle").hidden = true;
     try {
       const x = engine.parseBasis($("address").value.trim());
-      const sum = Array.from(compiled.poly.parts(x));
+      const {n} = compiled.stats;
+      if (x < 0n || x >= 1n << BigInt(n)) throw Error("Expected an unsigned " + n + "-bit address.");
       probed = x;
+      const key = String(x);
       $("oneOracle").hidden = false;
-      $("addressSum").textContent = sum.join("\n  ");
-      $("addressSum").scrollTop = 0;
+      $("addressSum").textContent = "";
       $("formula").hidden = false;
-      $("formula").open = !results && !partial.has(String(x));
-      if (equations.has(String(x))) showEquation(equations.get(String(x)));
-      const bits = x.toString(2).padStart(compiled.stats.n, "0");
-      showAnswer([String(x), bits, `A(${x})`, `|A(${x})|²`]);
-      readNumber(x);
+      $("formula").open = !equations.has(key) && !oracleSession.rows.has(key);
+      if (equations.has(key)) showEquation(equations.get(key));
+      if (oracleSession.rows.has(key)) readNumber(x);
+      else {
+        showAnswer([key, x.toString(2).padStart(n, "0"), `A(${x})`, `|A(${x})|²`]);
+        if (resume || !oracleSession.paused) oracleSession.inspect(key);
+      }
+      showOriginalSum();
     } catch (error) {
       showAnswer(null, error.message);
     }
   }
   function showEquation({summary, text}) {
-    const {hidden, functions, width, signs, method} = summary;
+    const {method} = summary;
     $("equationInfo").textContent = method === "amplification" ?
       `Verified amplitude amplification · target ${summary.marked} · ${summary.iterations} iteration(s) · ${summary.ancillas} restored workspace qubits` :
       method === "grover" ?
       `Grover · ${summary.data} data qubits · ${summary.ancillas} restored workspace qubits` +
       (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] in |−⟩`) +
       ` · ${summary.marked} marked · ${summary.iterations} iteration(s)` :
-      functions ?
-      `${hidden} hidden signs reduced to ${signs} · ${functions} scalar functions · up to ${width} bits per function including local sums` :
-      `All ${hidden} hidden signs eliminated · no sum remains`;
-    if (summary.cancelledPairs) {
-      const count = summary.cancelledPairs;
-      $("equationInfo").textContent += ` · ${count} inverse gate pair${count === 1 ? "" : "s"} cancelled`;
-    }
+      summary.estimated ? estimateNotice(summary) :
+      `Direct read · ${summary.active} active bits · all ${summary.rotations} residual rotations retained` +
+      (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "");
     $("equationText").textContent = text;
+    $("savePhase").hidden = method !== "signal";
     $("equationText").scrollTop = 0;
     $("contracted").hidden = false;
     $("contracted").open = true;
     $("formula").open = false;
   }
-  function readNumber(x, fromOracle = false) {
-    const data = results ?? partial.get(String(x));
-    const idx = data?.full.findIndex(r => r[0] === String(x)) ?? -1;
-    if (idx >= 0) return showAnswer(data.full[idx], null, data.exact[idx], data.readout);
-    // A manual oracle query can resolve an address outside the candidate list.
-    const row = oracleSession?.rows.get(String(x));
-    if (row?.feedback || row?.exact) showAnswer(row.full, null, row.exact, row.exact ? null : row);
-    if (!fromOracle && !running && simulation && !equations.has(String(x))) {
-      simulation.send({type: "address", address: String(x), request});
-    }
+  function readNumber(x) {
+    const key = String(x), row = oracleSession.rows.get(key);
+    if (row) showAnswer(row.full, null, row.exact, row);
   }
   function inspect(address) {
     if (!compiled) return;
@@ -842,23 +794,24 @@ h q[23];
     const algebra = exact ? `<dt>Exact amplitude (ω = exp(iπ/4))</dt>
       <dd>${exactAmplitude(exact)}</dd>
       <dt>Exact probability</dt><dd>${exactForm([exact.whole, exact.root], ["", "√2"], 2 * exact.exponent)}</dd>` : "";
-    const label = isEstimate(readout) ? " estimate" : "";
-    const value = branchZero(readout) ?
-      `<dt>Selected branch</dt><dd>${amplitudeMarkup(amp)}</dd><dt>Full amplitude and probability</dt><dd>Unresolved</dd>` :
-      `<dt>Amplitude${label}</dt><dd>${amplitudeMarkup(amp)}</dd><dt>Probability${label}</dt><dd>${p}</dd>`;
+    const estimated = readout?.summary.estimated;
+    const value = `<dt>${estimated ? "Est. amplitude" : "Amplitude"}</dt><dd>${amplitudeMarkup(amp)}</dd>
+      <dt>${estimated ? "Est. probability" : "Probability"}</dt><dd>${p}</dd>`;
     $("answer").innerHTML = `<dl><dt>Address</dt><dd>${x}</dd><dt>Basis state</dt><dd>|${bits}⟩</dd>${value}${algebra}</dl>`;
     if (readout) {
       const note = document.createElement("p");
-      note.className = "pin-note";
-      note.textContent = "WidV7 Python prototype · " + pinSummary(readout) + ".";
-      if (readout.changes.length) note.textContent += " Corrected " + signChanges(readout) + ".";
-      if (readout.pins) note.textContent += " The exact expression is available below.";
+      note.className = "path-note";
+      note.textContent = oracleMethod(readout);
       $("answer").append(note);
     }
   }
-  $("probeForm").onsubmit = e => { e.preventDefault(); askAddress(); };
+  $("probeForm").onsubmit = e => { e.preventDefault(); askAddress(true); };
   $("saveSum").onclick = () => download(`amplitude-${probed}.txt`, $("addressSum").textContent + "\n");
   $("saveEquation").onclick = () => download(`equation-${probed}.txt`, $("equationText").textContent + "\n");
+  $("savePhase").onclick = () => {
+    $("savePhase").disabled = true;
+    oracleSession.exportPhase(probed);
+  };
   $("oneOracle").onclick = () => openOracle([String(probed)]);
   $("openOracle").onclick = $("allOracle").onclick = () =>
     openOracle((results?.full ?? candidates)?.map(row => row[0]) ?? ["0"]);
@@ -867,7 +820,6 @@ h q[23];
   function clearOracle() {
     oracleSession?.stop();
     oracleSession = null;
-    automaticOracle = false;
     oracleTargets = [];
     $("oracleBody").hidden = true;
     $("oracleStatus").textContent = $("oracleTargets").value = "";
@@ -880,142 +832,85 @@ h q[23];
     $("oracleTargets").value = words.join(", ");
     queryOracle(words, "candidates");
   }
+  function ensureOracle() {
+    return oracleSession ??= createAmplitudeOracle(engine, source.value,
+      engine.parseBasis(basis.value.trim()), updateOracle, receive,
+      {maxBits:Number($("signalBits").value), requireFull:!$("allowEstimates").checked});
+  }
   function queryOracle(words, mode = "manual") {
-    const automatic = mode === "automatic";
     try {
-      if (automatic && !words.length && oracleSession && rankedCandidates) {
-        automaticOracle = true;
-        updateOracle(oracleSession);
-        return;
-      }
       if (!words.length || words.length > 16) throw Error("Choose 1 to 16 addresses.");
-      if (!oracleSession) {
-        oracleSession = createAmplitudeOracle(engine, source.value, engine.parseBasis(basis.value.trim()), updateOracle);
-      }
-      const {n} = oracleSession.circuit;
+      const {n} = ensureOracle().circuit;
       const addresses = words.map(word => {
         const x = engine.parseBasis(word);
         if (x < 0n || x >= 1n << BigInt(n)) throw Error("Expected an unsigned " + n + "-bit address.");
         return String(x);
       });
-      if (automatic) automaticOracle = true;
-      else {
-        if (oracleSession.paused && !results && candidates?.some(([x]) => !partial.has(x))) {
-          automaticOracle = true;
-          busy(true);
-        }
-        oracleTargets = addresses;
-        oracleByProbability = mode === "candidates";
-        $("oracleBody").hidden = false;
-        $("oracleStatus").className = "";
-      }
-      oracleSession.query(addresses, automatic);
+      oracleTargets = addresses;
+      oracleByProbability = mode === "candidates";
+      $("oracleBody").hidden = false;
+      $("oracleStatus").className = "";
+      oracleSession.query(addresses);
     } catch (error) {
-      if (automatic) {
-        busy(false);
-        $("scoreText").textContent = error.message;
-        message("Prototype error", "error");
-      } else {
-        oracleTargets = [];
-        $("oracleBody").hidden = true;
-        $("oracleStatus").className = "error";
-        $("oracleStatus").textContent = error.message;
-      }
+      oracleTargets = [];
+      $("oracleBody").hidden = true;
+      $("oracleStatus").className = "error";
+      $("oracleStatus").textContent = error.message;
     }
   }
   function oracleTableRows() {
     const entries = Array.from(oracleTargets.entries());
     const {rows} = oracleSession;
     if (oracleByProbability && oracleTargets.every(x => rows.has(x))) {
-      rankByProbability(entries, ([, x]) => {
-        const row = rows.get(x);
-        return branchZero(row) ? null : row.full[3];
-      });
+      rankByProbability(entries, ([, x]) => rows.get(x).full[3]);
     }
     return entries;
   }
-  function updateOracle(session, progressOnly = false) {
+  function updateOracle(session) {
     if (oracleSession !== session) return;
-    const {rows, circuit, digest, error, paused, current, progress:signs} = session;
-    const stage = !digest ? "Starting offline Python…" : current === null ? "Preparing the polynomial…" :
-      "Evaluating A(" + shortAddress(current) + ")" +
-      (signs ? " · " + signs.done + " / " + signs.total + " signs processed · " + signs.pins + " pins" : "…") +
-      (signs?.phase === "feedback" ? " · Contracting branch " + signs.step + " / " + signs.steps :
-       signs?.phase === "branch" ? " · Summing branch " + signs.step + " / " + signs.steps :
-       signs?.steps ? " · Current product " + Math.floor(100 * signs.step / signs.steps) + "%" : "");
+    const {rows, error, paused, current, summary} = session;
+    const stage = session.building ? "Preparing the circuit…" : "Preparing the Oracle…";
     if (!results && candidates) {
       let added = false;
       for (const [x] of candidates) {
         const z = rows.get(x);
         if (!z || partial.has(x)) continue;
-        partial.set(x, {short:[z.short], full:[z.full], exact:[z.exact ?? null], readout:z.exact ? null : z});
+        partial.set(x, {short:[z.short], full:[z.full], exact:[z.exact]});
         added = true;
       }
-      if (added) {
-        $("ampHeading").textContent = Array.from(partial.values()).some(v => isEstimate(v.readout)) ? "Amplitude · ≈ estimate" : "Amplitude";
-        renderRows();
-      }
-      if (automaticOracle) {
-        const count = candidates.filter(([x]) => partial.has(x)).length;
-        const pins = candidates.filter(([x]) => partial.get(x)?.readout?.pins).length;
-        const corrected = candidates.filter(([x]) => partial.get(x)?.readout?.changes.length).length;
-        const zeros = candidates.filter(([x]) => branchZero(partial.get(x)?.readout)).length;
-        const progress = count + " / " + candidates.length;
-        const done = count === candidates.length;
-        $("scoreText").textContent = "WidV7 prototype · " + progress + " amplitudes" +
-          (corrected ? " · " + corrected + " with corrected signs" : pins ? " · " + pins + " with pinned signs" : "") +
-          (zeros ? " · " + zeros + " zero branches" : "") +
-          (error ? " · " + error : paused ? " · Stopped" : done ? " · Highest probability first" : " · " + stage);
-        if (error || paused || done) {
-          automaticOracle = false;
-          busy(false);
-          message(error ? "Prototype error" : paused ? "Prototype stopped" : "Prototype complete",
-            error ? "error" : paused ? "dirty" : "", $("duration").textContent);
-        } else if (!progressOnly) message("WidV7 prototype · " + progress, "busy", $("duration").textContent);
-      }
+      if (added) renderRows();
     }
-    if (!progressOnly && $("probe").open && probed !== null && rows.has(String(probed))) {
-      readNumber(probed, true);
+    if ($("probe").open && probed !== null) {
+      if (rows.has(String(probed))) readNumber(probed);
+      else if (error) showAnswer(null, error);
     }
     if (!oracleTargets.length) return;
     const count = oracleTargets.filter(x => rows.has(x)).length;
     const done = count === oracleTargets.length;
     const ranked = done && oracleByProbability && count > 1;
-    const {n, start, wrapper} = circuit;
+    const {n, start} = session.circuit;
     $("oracleStatus").className = error ? "error" : "";
     $("oracleStatus").textContent = error || (paused && !done ? "Stopped · " : "") +
-      count + " / " + oracleTargets.length + " addresses · " + (done ? "Prototype complete" : paused ? "Query to resume" : stage) +
+      count + " / " + oracleTargets.length + " addresses · " + (done ? "Oracle complete" : paused ? "Query to resume" : stage) +
       (ranked ? " · Highest probability first" : "");
-    if (progressOnly) return;
-    $("oracleMeta").textContent = (digest ? "Verified widv7.py · " : "") +
-      (wrapper ? wrapper.data + " data qubits · " + (n - wrapper.data) + " clean scratch · " +
-        wrapper.iterations + " amplification step(s) · preparation input " : n + " qubits · input ") + start;
-    $("oracleHash").textContent = digest || "Verifying snapshot…";
+    $("oracleMeta").textContent = `${n} qubits · input ${start}` +
+      (summary?.estimated ? " · " + estimateNotice(summary) : "");
     $("oracleStop").hidden = !session.busy;
     $("oracleOrder").hidden = !done || count < 2;
     $("oracleOrder").textContent = ranked ? "Use query order" : "Sort by probability";
-    const sparse = oracleTargets.some(x => rows.get(x)?.exact);
-    const estimate = oracleTargets.some(x => isEstimate(rows.get(x)));
-    $("oracleHeading").textContent = sparse ? "Amplitude · exact sparse simulation" :
-      estimate ? "Amplitude · ≈ estimate" : "Amplitude";
-    $("oracleProbability").textContent = "Probability";
+    const exactRows = oracleTargets.some(x => rows.get(x)?.exact);
+    $("oracleHeading").textContent = summary?.estimated ? "Est. amplitude" : exactRows ? "Amplitude · exact" : "Amplitude";
+    $("oracleProbability").textContent = summary?.estimated ? "Est. probability" : "Probability";
     $("oracleProbability").setAttribute("aria-sort", ranked ? "descending" : "none");
-    $("saveOracle").disabled = !count;
-    $("oracleNote").hidden = !oracleTargets.some(x => rows.get(x)?.pins);
+    $("copyOracle").disabled = $("saveOracle").disabled = !count;
     $("oracleRows").innerHTML = oracleTableRows().map(([i, x]) => {
       const z = rows.get(x);
       let text = error ? "Interrupted" : paused ? "Stopped" : current === x ? "Evaluating…" : "Queued";
       if (z) {
-        text = branchZero(z) ? '<span class="branch-zero">0 on selected branch · full value unresolved</span>' :
-          amplitudeMarkup(z.full[2]);
-        if (isEstimate(z) && !branchZero(z)) text = "≈ " + text;
-        if (z.pins || z.feedback) text += "<small>" + pinSummary(z) + "</small>";
-        const j = results?.full.findIndex(row => row[0] === x) ?? -1;
-        const exact = z.exact ?? (j >= 0 ? results.exact[j] : partial.get(x)?.exact[0]);
-        if (exact) text += "<small>Exact · " + exactAmplitude(exact) + "</small>";
+        text = amplitudeMarkup(z.full[2]) + "<small>" + oracleMethod(z) + "</small>";
+        if (z.exact) text += "<small>Exact · " + exactAmplitude(z.exact) + "</small>";
       }
-      const probability = !z ? "—" : branchZero(z) ? "Unresolved" :
-        (isEstimate(z) && z.pins ? "≈ " : "") + probabilityData(z.full[3]).label;
+      const probability = z ? probabilityData(z.full[3]).label : "—";
       return '<tr><td>' + i + '</td><td>' + x + '</td><td>' + text + '</td><td>' + probability + '</td></tr>';
     }).join("");
   }
@@ -1024,7 +919,7 @@ h q[23];
     oracleSession.stop();
     updateOracle(oracleSession);
   }
-  $("oracleStop").onclick = stopOracle;
+  $("oracleStop").onclick = () => oracleSession?.building ? stop() : stopOracle();
   $("oracleOrder").onclick = () => {
     oracleByProbability = !oracleByProbability;
     updateOracle(oracleSession);
@@ -1045,8 +940,7 @@ h q[23];
       const method = oracleMethod(z);
       return [j,x,method,z?.full[2],z?.full[3],...exportPins(z)].join("\t");
     });
-    const label = oracleTargets.every(x => isEstimate(oracleSession.rows.get(x))) ? " estimate" : "";
-    download("oracle.tsv", `Index\tAddress\tMethod\tAmplitude${label}\tProbability${label}\t` + pinColumns + "\n" + lines.join("\n") + "\n");
+    download("oracle.tsv", `Index\tAddress\tMethod\tAmplitude\tProbability\t` + pinColumns + "\n" + lines.join("\n") + "\n");
   };
 
   $("inspect").onclick = () => inspect();
@@ -1137,14 +1031,18 @@ h q[23];
     if (!document.querySelector("dialog[open]")) readFile(event.dataTransfer.files[0]);
   });
 
+  // Resolve completed rows when the button is clicked. The oracle updates
+  // the live table without producing a separate simulator "results" event.
+  function amplitudeText(rows, name = "Address") {
+    const headings = oracleSession?.summary?.estimated ?
+      "Estimated amplitude\tEstimated probability" : "Amplitude\tProbability";
+    return [name + "\tBasis state\t" + headings,
+      ...rows.filter(Boolean).map(row => row.join("\t"))].join("\n");
+  }
   function resultText() {
     if (current === "amps") {
-      if (results) return results.tsv;
-      return "Projected address\tBasis state\tAmplitude equation\tProbability expression\tComputed amplitude\tComputed probability\tMethod\t" + pinColumns + "\n" +
-        (rankedCandidates ?? candidates).map(([x, bits]) => [x, bits, equations.get(x)?.text.replaceAll("\n", "  |  ") ?? Array.from(compiled.poly.parts(BigInt(x))).join(" "),
-          `|A(${x})|²`, ...(partial.get(x)?.full[0].slice(2) ?? ["", ""]),
-          partial.get(x)?.readout ? oracleMethod(partial.get(x).readout) : partial.has(x) ? "Equation" : "Pending",
-          ...exportPins(partial.get(x)?.readout)].join("\t")).join("\n");
+      const rows = results?.full ?? (rankedCandidates ?? candidates).map(([x]) => partial.get(x)?.full[0]);
+      return amplitudeText(rows, "Candidate address");
     }
     if (current === "positions") return compiled.positions;
     return parts.join(" ");
@@ -1161,24 +1059,25 @@ h q[23];
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
   $("saveSource").onclick = () => download(filename, source.value);
-  $("save").onclick = () => download(current === "amps" && !results ? "expressions.tsv" : fileNames[current],
-    resultText() + "\n");
-  $("copy").onclick = async () => {
-    const text = resultText();
+  $("save").onclick = () => download(fileNames[current], resultText() + "\n");
+  $("copy").onclick = () => copyText(resultText());
+  $("copyOracle").onclick = () => copyText(amplitudeText(
+    oracleTableRows().map(([, x]) => oracleSession.rows.get(x)?.full)));
+  async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
       const hidden = document.createElement("textarea");
       hidden.value = text;
       hidden.style.cssText = "position:fixed;top:0;left:-100vw;opacity:0;";
-      document.body.append(hidden);
+      ($("oracleDialog").open ? $("oracleDialog") : document.body).append(hidden);
       hidden.select();
       let success = false;
       try { success = document.execCommand("copy"); } finally { hidden.remove(); }
       if (!success) { notify("Clipboard unavailable. Use the download button to save the result.", true); return; }
     }
     notify("Copied to clipboard");
-  };
+  }
 
   const split = $("split");
   function resizeTo(percent) {
