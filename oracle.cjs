@@ -5,11 +5,12 @@ const engine = require("./widv7.js");
 const {parseArgs} = require("node:util");
 
 function query(reader, targets, json) {
-  const {method, estimated, active, required, maxBits, rank, independent, weighted, rotations, omitted, errorBound} = reader.summary;
+  const {method, estimated, active, required, maxBits, rank, independent, weighted, rotations, omitted, errorBound, phase} = reader.summary;
   const path = {kind:estimated ? "estimate" : "direct", method, active, required, maxBits, rank, independent,
-    weighted, rotations, omitted, errorBound};
+    weighted, rotations, omitted, errorBound, phase};
   const label = estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
-    method === "signal" ? "Direct" : method === "grover" ? "Verified Grover" : "Verified amplification";
+    method === "signal" ? (phase ? (phase.mode === "polynomial" ? "Polynomial" : "Full sum") : "Direct") :
+    method === "grover" ? "Verified Grover" : "Verified amplification";
   if (!json) {
     const headings = estimated ? "Estimated amplitude\tEstimated probability" : "Amplitude\tProbability";
     console.log("Address\tBasis state\t" + headings + "\tPin events\tForced signs\tCorrected signs\tMethod");
@@ -44,34 +45,62 @@ async function main() {
       block:{type:"boolean"}, run:{type:"boolean"}, decode:{type:"string"},
       readout:{type:"boolean"}, raw:{type:"boolean"}, json:{type:"boolean"},
       equation:{type:"boolean"}, "max-bits":{type:"string"}, "require-full":{type:"boolean"},
+      "bit-agnostic":{type:"boolean"}, "candidate-mode":{type:"string"}, plan:{type:"boolean"}, history:{type:"string"},
       help:{type:"boolean", short:"h"},
     },
     allowPositionals:true,
   });
-  if (values.help || !file || Boolean(words.length) === Boolean(values.candidates)) {
+  if (values.help || !file || (!values.plan && Boolean(words.length) === Boolean(values.candidates))) {
     console.log("node oracle.cjs source.qasm ADDRESS...|--candidates [--start INPUT] [--json]\n" +
       "  --equation       Export every phase and mask for one address (also supports --json)\n" +
-      "  --max-bits N     Limit each signal table to 2^N complex numbers (default 20)\n" +
-      "  --require-full   Stop if any residual rotations would be omitted\n" +
+      "  --plan           Inspect the phase calculation without summing the branches\n" +
+      "  --history MASK   Inspect one full branch sign at one address (bit 0 selects row 1)\n" +
+      "  Default          Polynomial uses Pauli conjugation and can return labeled estimates\n" +
+      "  --bit-agnostic   Phase (full sum) retains every rotation and can take exponential time\n" +
+      "  --candidate-mode prefix|marginal|analytic polynomial top-16 readout (default: prefix)\n" +
+      "  --max-bits N     Request the older coefficient tables explicitly\n" +
+      "  --require-full   Disallow estimates\n" +
       "Optional readout modes are --readout, --block or --decode readout.json");
     if (!values.help) process.exitCode = 1;
     return;
   }
-  if ([values.equation,values.run,values.readout,values.block,values.decode].filter(Boolean).length > 1) throw new Error("Choose one output mode.");
+  if ([values.equation,values.run,values.readout,values.block,values.decode,values.plan,
+      values.history !== undefined].filter(Boolean).length > 1) throw new Error("Choose one output mode.");
   const source = fs.readFileSync(file, "utf8");
   const start = engine.parseBasis(values.start);
   const readout = values.readout || values.block || values.decode;
   if (readout && (values.raw || values.json)) throw Error("--raw and --json require amplitude evaluation.");
   if (values.raw) console.error("The Oracle now uses source gates directly. For historical pin estimates use prototype/reader.py --raw.");
   const maxBits = values["max-bits"] === undefined ? undefined : Number(values["max-bits"]);
+  const bitAgnostic = !!values["bit-agnostic"];
+  if (bitAgnostic && maxBits !== undefined) throw Error("Choose either --bit-agnostic or --max-bits.");
+  const candidateMode = values["candidate-mode"];
+  const options = {start, maxBits, bitAgnostic, requireFull:!!values["require-full"],
+    ...(candidateMode !== undefined ? {candidateMode} : {})};
+  if (values.plan) {
+    if (words.length > 1 || values.candidates) throw Error("--plan takes at most one address.");
+    const x = words.length ? engine.parseBasis(words[0]) : 0n;
+    const {n, summary} = engine.oracleEquation(source, x, options);
+    console.log(JSON.stringify({n, ...summary}, null, values.json ? 0 : 2));
+    return;
+  }
+  if (values.history !== undefined) {
+    if (words.length !== 1) throw Error("--history needs one address.");
+    const eq = engine.oracleEquation(source, engine.parseBasis(words[0]), options);
+    const s = engine.parseBasis(values.history);
+    const {allowed,q,phase} = engine.oraclePhasePolynomial(eq).at(s);
+    console.log(JSON.stringify({address:eq.address, history:String(s), allowed, q, phase,
+      turns:allowed ? (eq.turns + 4*phase) & 15 : null, offset:eq.offset}));
+    return;
+  }
   if (values.equation) {
     if (words.length !== 1) throw new Error("--equation needs one address.");
-    const eq = engine.oracleEquation(source, engine.parseBasis(words[0]), {start, maxBits});
+    const eq = engine.oracleEquation(source, engine.parseBasis(words[0]), options);
     console.log(values.json ? JSON.stringify(eq) : engine.formatOracleEquation(eq));
     return;
   }
   const reader = (!readout || values.candidates) &&
-    engine.oracleReader(source, {start, maxBits, requireFull:values["require-full"]});
+    engine.oracleReader(source, options);
   const targets = values.candidates ? reader.candidates() : words.map(engine.parseBasis);
   if (!readout) return query(reader, targets, values.json);
   const oracle = require("./readout.cjs")(engine, source, targets, start);

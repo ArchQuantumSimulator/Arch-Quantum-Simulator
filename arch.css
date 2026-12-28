@@ -349,6 +349,8 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   background: #080f1a;
   border-radius: 6px;
   padding: 4px;
+  max-width: 100%;
+  min-width: 0;
 }
 .oracle-settings label:last-child { display: flex; gap: 5px; align-items: center; margin-left: auto; }
 #allowEstimates { margin: 0; accent-color: var(--mint); }

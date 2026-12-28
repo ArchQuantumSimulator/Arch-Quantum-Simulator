@@ -3,8 +3,13 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const read = name => fs.readFileSync(path.join(__dirname, name), "utf8");
-const embed = (name, mime) => "data:" + mime + ";base64," +
-  fs.readFileSync(path.join(__dirname, name)).toString("base64");
+const embed = (name, mime) => {
+  const buf = fs.readFileSync(path.join(__dirname, name));
+  if (buf.subarray(0, 42).toString("utf8") === "version https://git-lfs.github.com/spec/v1") {
+    throw new Error(`Refusing to inline Git LFS pointer for ${name}; fetch LFS binary first.`);
+  }
+  return "data:" + mime + ";base64," + buf.toString("base64");
+};
 
 const css = read("arch.css").replace(/url\("(fonts\/[^"]+\.woff2)"\)/g,
   (_, name) => 'url("' + embed(name, "font/woff2") + '")');

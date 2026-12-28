@@ -65,8 +65,10 @@
         <div class="basis-field"><span>|</span><input id="basis" value="0" placeholder="0" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="basis-note"><span>⟩</span></div>
       </div>
       <div class="oracle-settings">
-        <label for="signalBits">Oracle limit</label>
-        <select id="signalBits" title="Maximum active bits per table. Each extra bit doubles memory and work.">
+        <label for="signalBits">Oracle mode</label>
+        <select id="signalBits" title="Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Numeric settings limit the older coefficient tables.">
+          <option value="auto" selected>Auto</option>
+          <option value="phase">Phase (full sum)</option>
           <option value="0">0 bits</option>
           <option value="2">2 bits</option>
           <option value="12">12 bits</option>
@@ -74,11 +76,16 @@
           <option value="16">16 bits</option>
           <option value="18">18 bits</option>
           <option value="19">19 bits</option>
-          <option value="20" selected>20 bits</option>
           <option value="21">21 bits</option>
           <option value="22">22 bits</option>
           <option value="23">23 bits</option>
           <option value="24">24 bits</option>
+        </select>
+        <label for="candidateMode">Top 16</label>
+        <select id="candidateMode" title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
+          <option value="prefix" selected>Sequential prefix mass</option>
+          <option value="marginal">Marginalize u → z</option>
+          <option value="analytic">Analytic F₂ polarity</option>
         </select>
         <label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" checked>Allow estimates</label>
       </div>
@@ -241,7 +248,8 @@
           <summary>About this reader</summary>
           <p>Arch reads the original gates once for the selected input. The simulator, inspector and Oracle share the resulting complex amplitudes and probabilities.</p>
           <p>Clifford gates determine a reference state. The Oracle applies commuting diagonal phases at the requested address. It can track a repeated shift by a complex ratio. For overlapping shifts, it adds amplitudes when all later rotations and the final address treat their histories identically.</p>
-          <p>The Oracle limit controls each rotation table. The default is 20 bits, up to 16 MiB per numerical table. Each extra bit doubles that memory. Clear Allow estimates to require every rotation.</p>
+          <p>Auto represents the branch signs with one binary quadratic form. It packs the rows into masks and combines terms that have the same remaining signs. Phase (full sum) keeps every rotation without allocating a sign table. Top 16 selects how candidate addresses are read directly from the polynomial: sequential O(n) bit-prefix subcube mass (default), marginalizing hidden u signs into z-factors, or an analytic F₂ polarity solve.</p>
+          <p>Numeric settings select the older coefficient tables. Each extra bit doubles their memory. Clear Allow estimates to require every rotation.</p>
           <p>When a rotation does not fit, an estimate keeps its Clifford part. Even a normalized estimate can have an incorrect phase or probability. A wider table can improve the answer but does not guarantee accuracy.</p>
         </details>
       </div>

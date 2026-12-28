@@ -428,16 +428,19 @@ h q[23];
   }
   function oracleMethod(row) {
     if (!row) return "Pending";
-    const {method, estimated, omitted, rotations, weighted, joint} = row.summary;
+    const {method, estimated, omitted, rotations, weighted, joint, baked, phase} = row.summary;
     if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
     if (method === "grover") return "Verified Grover circuit";
     if (method === "amplification") return "Verified amplification";
+    if (phase?.rotations) return row.exact ? "Exact scalar · phase polynomial" : "Direct numerical amplitude · phase polynomial";
     if (joint) return "Direct numerical amplitude · coherent sum";
+    if (baked) return row.exact ? "Exact scalar · Pauli-frame baking" : "Direct numerical amplitude · Pauli-frame baking";
     if (weighted) return "Direct numerical amplitude · complex ratio";
     return row.exact ? "Exact scalar" : "Direct numerical amplitude";
   }
   function estimateNotice(summary) {
-    return `Estimate · ${summary.active} active bits · ${summary.omitted} of ${summary.rotations} residual rotations omitted. Phase and probability may be inaccurate.`;
+    const method = summary.phase?.tableFree ? "phase polynomial" : `${summary.active} active bits`;
+    return `Estimate · ${method} · ${summary.omitted} of ${summary.rotations} residual rotations omitted. Phase and probability may be inaccurate.`;
   }
   // Preserve the existing TSV columns for consumers of older exports.
   function exportPins(row) {
@@ -625,7 +628,17 @@ h q[23];
   }
   source.oninput = () => { updateLines(); onEdit(); };
   basis.oninput = onEdit;
-  $("signalBits").onchange = $("allowEstimates").onchange = onEdit;
+  const candidateLabels = {
+    marginal: "u → z marginalization",
+    prefix: "sequential prefix mass",
+    analytic: "analytic F₂ polarity",
+  };
+  $("signalBits").onchange = () => {
+    $("allowEstimates").disabled = $("signalBits").value === "phase";
+    onEdit();
+  };
+  if ($("candidateMode")) $("candidateMode").onchange = onEdit;
+  $("allowEstimates").onchange = onEdit;
   basis.onkeydown = event => {
     if (event.key === "Enter" && !running) { event.preventDefault(); build(); }
   };
@@ -748,9 +761,11 @@ h q[23];
       `Grover · ${summary.data} data qubits · ${summary.ancillas} restored workspace qubits` +
       (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] in |−⟩`) +
       ` · ${summary.marked} marked · ${summary.iterations} iteration(s)` :
-      `Direct read · ${summary.active} active bits · all ${summary.rotations} residual rotations retained` +
+      `Direct read · ${summary.phase?.tableFree ? "phase polynomial" : summary.active + " active bits"} · all ${summary.rotations} residual rotations retained` +
       (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "") +
-      (summary.joint ? ` · ${summary.joint} handled by coherent summation` : "");
+      (summary.joint ? ` · ${summary.joint} handled by coherent summation` : "") +
+      (summary.baked ? ` · ${summary.baked} handled by Pauli-frame baking` : "") +
+      (summary.candidateMode && candidateLabels[summary.candidateMode] ? ` · top 16 via ${candidateLabels[summary.candidateMode]}` : "");
     $("equationText").textContent = text;
     $("savePhase").hidden = method !== "signal";
     $("equationText").scrollTop = 0;
@@ -835,9 +850,13 @@ h q[23];
     queryOracle(words, "candidates");
   }
   function ensureOracle() {
+    const mode = $("signalBits").value;
+    const candidateMode = $("candidateMode")?.value;
     return oracleSession ??= createAmplitudeOracle(engine, source.value,
       engine.parseBasis(basis.value.trim()), updateOracle, receive,
-      {maxBits:Number($("signalBits").value), requireFull:!$("allowEstimates").checked});
+      {maxBits:mode === "auto" || mode === "phase" ? mode : Number(mode),
+        requireFull:mode === "phase" || !$("allowEstimates").checked,
+        ...(candidateMode ? {candidateMode} : {})});
   }
   function queryOracle(words, mode = "manual") {
     try {
@@ -896,7 +915,8 @@ h q[23];
       count + " / " + oracleTargets.length + " addresses · " + (done ? "Oracle complete" : paused ? "Query to resume" : stage) +
       (ranked ? " · Highest probability first" : "");
     $("oracleMeta").textContent = `${n} qubits · input ${start}` +
-      (summary?.estimated ? " · " + estimateNotice(summary) : "");
+      (summary?.estimated ? " · " + estimateNotice(summary) :
+        summary?.phase?.tableFree ? " · Phase polynomial · all rotations retained" : "");
     $("oracleStop").hidden = !session.busy;
     $("oracleOrder").hidden = !done || count < 2;
     $("oracleOrder").textContent = ranked ? "Use query order" : "Sort by probability";
