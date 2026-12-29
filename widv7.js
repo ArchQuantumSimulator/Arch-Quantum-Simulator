@@ -5684,39 +5684,48 @@ function createWidV7(kernelFactory) {
       return [UNIT.add(UNIT.turn(s)), UNIT.sub(UNIT.turn(s))];
     });
     for (const {a} of substitutions) if (a) power += 2;
-    const fastMain = !symbolic ? compileFastPhasePlan(plan) : null;
+    let useFast = Boolean(!symbolic && compileFastPhasePlan(plan));
+    const fastMain = useFast ? compileFastPhasePlan(plan) : null;
+    function ensureBuffers() {
+      if (fastMain) fastMain.ensureStreamBuffers();
+    }
     function value(coords, t) {
       for (const test of checks) if (signalParity(test & t)) return symbolic ? phaseResult(NIL,0) : czero;
-      if (fastMain) {
-        const {re0, im0, re1, im1} = fastMain;
-        for (let i = 0; i < ops.length; ++i) {
-          if (!weights[i]) continue;
-          const op = ops[i], [c, s] = weights[i];
-          const k = (op.k - 1 + 2 * signalParity(op.x & coords)) & 3;
-          const v = k & 2 ? -s : s;
-          re0[i] = c; im0[i] = 0;
-          if (k & 1) { re1[i] = 0; im1[i] = v; }
-          else { re1[i] = v; im1[i] = 0; }
-        }
-        let factor = cone, signs = 0n;
-        for (const {i, p, test, a, b} of substitutions) {
-          const target = signalParity(test & t);
-          const ur = re0[i], ui = im0[i];
-          const sf = (signs & p) ? -1 : 1;
-          const vr = sf * re1[i], vi = sf * im1[i];
-          signs &= ~p;
-          if (target) signs ^= b;
-          if (!a) {
-            factor = phaseMul(factor, target ? complex(vr, vi) : complex(ur, ui));
-          } else {
-            signs ^= a & b;
-            re0[i] = (ur + vr) / 2; im0[i] = (ui + vi) / 2;
-            re1[i] = (ur - vr) / 2; im1[i] = (ui - vi) / 2;
-            if (target) signs ^= p;
+      if (useFast && fastMain) {
+        try {
+          const {re0, im0, re1, im1} = fastMain;
+          for (let i = 0; i < ops.length; ++i) {
+            if (!weights[i]) continue;
+            const op = ops[i], [c, s] = weights[i];
+            const k = (op.k - 1 + 2 * signalParity(op.x & coords)) & 3;
+            const v = k & 2 ? -s : s;
+            re0[i] = c; im0[i] = 0;
+            if (k & 1) { re1[i] = 0; im1[i] = v; }
+            else { re1[i] = v; im1[i] = 0; }
           }
+          let factor = cone, signs = 0n;
+          for (const {i, p, test, a, b} of substitutions) {
+            const target = signalParity(test & t);
+            const ur = re0[i], ui = im0[i];
+            const sf = (signs & p) ? -1 : 1;
+            const vr = sf * re1[i], vi = sf * im1[i];
+            signs &= ~p;
+            if (target) signs ^= b;
+            if (!a) {
+              factor = phaseMul(factor, target ? complex(vr, vi) : complex(ur, ui));
+            } else {
+              signs ^= a & b;
+              re0[i] = (ur + vr) / 2; im0[i] = (ui + vi) / 2;
+              re1[i] = (ur - vr) / 2; im1[i] = (ui - vi) / 2;
+              if (target) signs ^= p;
+            }
+          }
+          for (const i of phaseIndices(signs & live)) { re1[i] = -re1[i]; im1[i] = -im1[i]; }
+          return phaseValue(phaseMul(factor, fastMain.eval()));
+        } catch (err) {
+          if (!(err instanceof RangeError)) throw err;
+          useFast = false;
         }
-        for (const i of phaseIndices(signs & live)) { re1[i] = -re1[i]; im1[i] = -im1[i]; }
-        return phaseValue(phaseMul(factor, fastMain.eval()));
       }
       const pairs = new Array(plan.size);
       for (let i=0; i<ops.length; ++i) {
@@ -6074,25 +6083,28 @@ function createWidV7(kernelFactory) {
 
     const Wb = Math.max(1, (bSize + 31) >>> 5);
     const rows = new Map();
-    let live = 0, width = 0;
+    const useBigSlots = limit > 30;
+    let live = useBigSlots ? 0n : 0, width = 0;
     const prefixW = new Uint32Array(Wb);
     for (let id = 0; id < bSize; ++id) prefixW[id >>> 5] |= (1 << (id & 31)) >>> 0;
     const vScratch = new Uint32Array(W), opZWords = new Uint32Array(W);
 
-    function insertWords(vArr, output = 0n, preferred = 0) {
-      let test = 0;
+    function insertWords(vArr, output = 0n, preferred = useBigSlots ? 0n : 0) {
+      let test = useBigSlots ? 0n : 0;
       for (let w = 0; w < Wb; ++w) {
         while (vArr[w]) {
           const pBit = (w << 5) + 31 - Math.clz32(vArr[w] & -vArr[w]);
           const row = rows.get(pBit);
           if (!row) {
-            if (rows.size >= limit || rows.size >= 31) return -1;
-            const slot = (preferred || ((live + 1) & ~live)) >>> 0;
+            if (rows.size >= limit) return useBigSlots ? -1n : -1;
+            const slot = useBigSlots
+              ? (preferred || ((live + 1n) & ~live))
+              : ((preferred || ((live + 1) & ~live)) >>> 0);
             const copy = new Uint32Array(Wb);
             copy.set(vArr.subarray(0, Wb));
             rows.set(pBit, {v: copy, slot, output});
             live |= slot;
-            width = Math.max(width, 32 - Math.clz32(slot));
+            width = Math.max(width, useBigSlots ? bitLength(slot) : (32 - Math.clz32(slot)));
             return test | slot;
           }
           const rv = row.v;
@@ -6107,19 +6119,21 @@ function createWidV7(kernelFactory) {
     for (const b of _bits(translations)) {
       const qb = indexOfBit(b);
       vScratch.set(colWords.subarray(qb * W, qb * W + Wb));
-      if (insertWords(vScratch, b) < 0) return null;
+      const res = insertWords(vScratch, b);
+      if (useBigSlots ? (res < 0n) : (res < 0)) return null;
     }
     const terminal = [...rows.values()].map(({slot, output}) => ({slot, output}));
     const steps = new Array(mLen);
+    const zeroSlot = useBigSlots ? 0n : 0;
     for (let j = mLen - 1; j >= 0; --j) {
       const op = ops[j], cOff = j * W, added = stepAdded[j];
       const adw = added >= 0 ? (added >>> 5) : 0, adm = added >= 0 ? ((1 << (added & 31)) >>> 0) : 0;
-      let flip = 0;
+      let flip = zeroSlot;
       for (const row of rows.values()) {
         if (dotWords(row.v, 0, stepCode, cOff, Wb)) flip |= row.slot;
         if (added >= 0) row.v[adw] &= ~adm;
       }
-      const create = added >= 0 ? (rows.get(added)?.slot || 0) : 0;
+      const create = added >= 0 ? (rows.get(added)?.slot || zeroSlot) : zeroSlot;
       if (create) { rows.delete(added); live ^= create; }
       if (added >= 0) prefixW[adw] ^= adm;
       vScratch.fill(0, 0, Wb);
@@ -6135,11 +6149,21 @@ function createWidV7(kernelFactory) {
       }
       for (let kw = 0; kw < Wb; ++kw) vScratch[kw] &= prefixW[kw];
       const common = live, test = insertWords(vScratch, 0n, create);
-      if (test < 0) return null;
+      if (useBigSlots ? (test < 0n) : (test < 0)) return null;
       const jump = flip & common;
       const [c, s] = sincos(op.theta / 2);
-      steps[j] = {op, c, s, test, jump, free: common ^ (jump & -jump),
-        create: 2 * create, consume: 2 * (live ^ common), change: parity32(jump & test) ? -1 : 1};
+      if (useBigSlots) {
+        steps[j] = {
+          op, c, s, test: BigInt(test), jump: BigInt(jump),
+          free: BigInt(common) ^ (BigInt(jump) & -BigInt(jump)),
+          createSlot: BigInt(create), consumeSlot: BigInt(live ^ common),
+          create: 2 * Number(create), consume: 2 * Number(live ^ common),
+          change: signalParity(BigInt(jump) & BigInt(test)) ? -1 : 1,
+        };
+      } else {
+        steps[j] = {op, c, s, test, jump, free: common ^ (jump & -jump),
+          create: 2 * create, consume: 2 * (live ^ common), change: parity32(jump & test) ? -1 : 1};
+      }
     }
 
     // For each common index i, a and b are the two histories separated
@@ -6148,6 +6172,55 @@ function createWidV7(kernelFactory) {
     // the entire update fits in one array. No division by A(x) is needed.
     function value(coords, t, data) {
       if (translations && full.locate(t & translations, true) < 0) return complex(0,0);
+      if (!data || useBigSlots && width > 30) {
+        let states = new Map([[0n, [1, 0]]]);
+        for (let sj = 0; sj < steps.length; ++sj) {
+          const st = steps[sj], {op, c, s} = st;
+          const testB = BigInt(st.test), jumpB = BigInt(st.jump);
+          const createB = st.createSlot ?? BigInt(st.create / 2);
+          const consumeB = st.consumeSlot ?? BigInt(st.consume / 2);
+          const k = (op.k - 1 + 2 * signalParity(op.x & coords)) & 3;
+          const sine = k & 2 ? -s : s, re = k & 1 ? 0 : sine, im = k & 1 ? sine : 0;
+          const next = new Map();
+          const baseSeen = new Set();
+          for (const key of states.keys()) baseSeen.add(key & ~consumeB);
+          for (const i of baseSeen) {
+            if ((i ^ jumpB) < i) continue;
+            const j = i ^ jumpB;
+            const a = states.get(i) || [0, 0], d = states.get(j) || [0, 0];
+            const b = consumeB ? (states.get(i | consumeB) || [0, 0]) : [0, 0];
+            const e = consumeB ? (states.get(j | consumeB) || [0, 0]) : [0, 0];
+            const sign = signalParity(i & testB) ? -1 : 1;
+            const r = sign * re, z = sign * im;
+            const ur = st.change * (r * (d[0] - e[0]) - z * (d[1] - e[1]));
+            const ui = st.change * (r * (d[1] - e[1]) + z * (d[0] - e[0]));
+            const vr = r * (a[0] - b[0]) - z * (a[1] - b[1]);
+            const vi = r * (a[1] - b[1]) + z * (a[0] - b[0]);
+            if (createB) {
+              const u0r = c * (a[0] + b[0]), u0i = c * (a[1] + b[1]);
+              if (u0r || u0i) next.set(i, [u0r, u0i]);
+              if (j !== i) {
+                const v0r = c * (d[0] + e[0]), v0i = c * (d[1] + e[1]);
+                if (v0r || v0i) next.set(j, [v0r, v0i]);
+              }
+              if (ur || ui) next.set(i | createB, [ur, ui]);
+              if (j !== i && (vr || vi)) next.set(j | createB, [vr, vi]);
+            } else {
+              const u0r = c * (a[0] + b[0]) + ur, u0i = c * (a[1] + b[1]) + ui;
+              if (u0r || u0i) next.set(i, [u0r, u0i]);
+              if (j !== i) {
+                const v0r = c * (d[0] + e[0]) + vr, v0i = c * (d[1] + e[1]) + vi;
+                if (v0r || v0i) next.set(j, [v0r, v0i]);
+              }
+            }
+          }
+          states = next;
+        }
+        let idxB = 0n;
+        for (const {slot, output} of terminal) if (signalParity(t & output)) idxB |= BigInt(slot);
+        const out = states.get(idxB);
+        return out ? complex(out[0], out[1]) : complex(0, 0);
+      }
       data[0] = 1;
       data[1] = 0;
       for (const {op, c, s, test, jump, free, change, create, consume} of steps) {
@@ -6155,11 +6228,11 @@ function createWidV7(kernelFactory) {
         const sine = k & 2 ? -s : s, re = k & 1 ? 0 : sine, im = k & 1 ? sine : 0;
         let i = 0;
         do {
-          const u = 2*i, v = 2*(i ^ jump);
+          const u = 2*i, v = 2*(i ^ Number(jump));
           const ar = data[u], ai = data[u+1], dr = data[v], di = data[v+1];
           const br = consume ? data[u+consume] : 0, bi = consume ? data[u+consume+1] : 0;
           const er = consume ? data[v+consume] : 0, ei = consume ? data[v+consume+1] : 0;
-          const sign = parity32(i & test) ? -1 : 1;
+          const sign = (useBigSlots ? signalParity(BigInt(i) & test) : parity32(i & test)) ? -1 : 1;
           const r = sign*re, z = sign*im;
           const ur = change*(r*(dr-er) - z*(di-ei)), ui = change*(r*(di-ei) + z*(dr-er));
           const vr = r*(ar-br) - z*(ai-bi), vi = r*(ai-bi) + z*(ar-br);
@@ -6172,11 +6245,11 @@ function createWidV7(kernelFactory) {
             data[u] = c*(ar+br) + ur; data[u+1] = c*(ai+bi) + ui;
             data[v] = c*(dr+er) + vr; data[v+1] = c*(di+ei) + vi;
           }
-          i = (i-free) & free;
+          i = (i - Number(free)) & Number(free);
         } while (i);
       }
       let index = 0;
-      for (const {slot, output} of terminal) if (signalParity(t & output)) index |= slot;
+      for (const {slot, output} of terminal) if (signalParity(t & output)) index |= Number(slot);
       return complex(data[2*index], data[2*index+1]);
     }
     const transDirs = translations ? full.dirs.filter(d => d & translations) : [];
