@@ -3477,17 +3477,18 @@ function createWidV7(kernelFactory) {
     const freq = Math.max(0, retained.length - translations);
     const dirs = retained.slice(translations).concat(retained.slice(0, translations));
     const pivot = x => lowBit((x & ~support) || x);
-    const codes = new Map(dirs.map((x, i) => [pivot(x), i < 32 ? ((1 << i) >>> 0) : 2 ** i]));
+    const useBigCodes = dirs.length > 31;
+    const codes = new Map(dirs.map((x, i) => [pivot(x), useBigCodes ? bit(i) : ((1 << i) >>> 0)]));
     function locate(x, translationOnly = false) {
-      let index = 0;
+      let index = useBigCodes ? 0n : 0;
       while (x) {
         const p = pivot(x);
         if (!codes.has(p)) return -1;
         x ^= chosenBig.get(p);
-        index = (index ^ codes.get(p)) >>> 0;
+        index = useBigCodes ? (index ^ codes.get(p)) : ((index ^ codes.get(p)) >>> 0);
         if (translationOnly) x &= ~support;
       }
-      return index;
+      return useBigCodes ? Number(index) : index;
     }
     return {dirs, freq, locate, required, translations};
   }
