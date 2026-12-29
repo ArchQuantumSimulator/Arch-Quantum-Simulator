@@ -6227,7 +6227,8 @@ function createWidV7(kernelFactory) {
         continue;
       }
       const full = signalBasis(group.ops, ref.support, maxBits);
-      if (full.required > maxBits) {
+      const tableCap = Math.min(maxBits, 30);
+      if (full.required > tableCap) {
         const frame = weightedFrame(group.ops, ref.support) || singleShiftFrame(group.ops, ref.support);
         if (frame) {
           frames.push(frame);
@@ -6236,11 +6237,11 @@ function createWidV7(kernelFactory) {
         }
         let coupled;
         if (full.translations <= maxBits) {
-          coupled = jointPhaseFrame(group, ref.support, full, maxBits);
+          coupled = jointPhaseFrame(group, ref.support, full, tableCap);
           if (!coupled || coupled.width > 8) {
             order ??= [phaseOrder(n, plan, rotations), ...phaseOrdersRouted(n, plan, rotations)];
             for (const cmp of order) {
-              const targetLimit = coupled ? coupled.width - 1 : maxBits;
+              const targetLimit = coupled ? coupled.width - 1 : tableCap;
               if (targetLimit < 1) break;
               const ops = group.ops.slice().sort(cmp);
               if (ops.some((op, j) => op !== group.ops[j])) {
@@ -6267,9 +6268,11 @@ function createWidV7(kernelFactory) {
           useBaked(baked);
           continue;
         }
-        if (full.translations > maxBits && maxBits > 0) {
-          const polyBudget = 4n * BigInt(Math.max(16, pending.length)) * BigInt(Math.max(16, group.ops.length));
-          if (group._maxFailedPolyBudget === undefined || polyBudget > group._maxFailedPolyBudget) {
+        if (maxBits > 0) {
+          const basePolyBudget = 4n * BigInt(Math.max(16, pending.length)) * BigInt(Math.max(16, group.ops.length));
+          const bitBudget = maxBits >= 1024 ? null : bit(maxBits);
+          const polyBudget = bitBudget === null ? null : (bitBudget > basePolyBudget ? bitBudget : basePolyBudget);
+          if (polyBudget === null || group._maxFailedPolyBudget === undefined || polyBudget > group._maxFailedPolyBudget) {
             let polyOmitted = false;
             const pFrame = polynomialFrame(group, ref.support, polyBudget, op => {
               op.omitted = true; polyOmitted = true; return false;
@@ -6286,7 +6289,7 @@ function createWidV7(kernelFactory) {
               for (const d of pFrame.dirs) freeDirs.push(d);
               continue;
             }
-            group._maxFailedPolyBudget = polyBudget;
+            if (polyBudget !== null) group._maxFailedPolyBudget = polyBudget;
             for (const op of group.ops) op.omitted = false;
           }
         }
