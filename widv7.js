@@ -5269,9 +5269,22 @@ function createWidV7(kernelFactory) {
         for (let q = 0; q < r; ++q) addSpan(basis[q] & ~p);
         addSpan(flip);
         maxStreamRank = Math.max(maxStreamRank, nextBasis.length);
+        const wideNext = nextBasis.length > 30;
         const encodeNext = v => {
-          let rem = v, code = 0;
-          for (const b of nextBasis) if (rem & b.piv) { rem ^= b.vec; code += b.slot & ~code; }
+          let rem = v;
+          if (wideNext) {
+            let code = 0n;
+            for (let bi = 0; bi < nextBasis.length; ++bi) {
+              const b = nextBasis[bi];
+              if (rem & b.piv) { rem ^= b.vec; code |= (1n << BigInt(bi)); }
+            }
+            return Number(code);
+          }
+          let code = 0;
+          for (let bi = 0; bi < nextBasis.length; ++bi) {
+            const b = nextBasis[bi];
+            if (rem & b.piv) { rem ^= b.vec; code |= (1 << bi); }
+          }
           return code;
         };
         const uMap = new Float64Array(r);
