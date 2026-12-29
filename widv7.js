@@ -2625,168 +2625,258 @@ function createWidV7(kernelFactory) {
     }
   }
 
-  // Verify H(data) [ O H(data) R_0 H(data) ]^k before CCX decomposition.
-  // Both O and R_0 must restore all workspace and preserve any kickback state.
-  function groverReader(poly, gates, start) {
-    const ops = gates.filter(([op]) => op !== "barrier" && op !== "id");
-    if (ops[0]?.[0] !== "h" || ops.at(-1)?.[0] !== "h") return null;
-    groupReflectionLayers(ops);
-    let size = 0;
-    while (ops.at(-1 - size)?.[0] === "h") ++size;
-    const limit = {};
-    function recognize(n) {
-      if (n < 1 || n > 1024 || ops.length < 3*n + 2) return null;
-      const data = ops.slice(-n).map(([, [q]]) => q).sort((a, b) => a - b);
-      const mask = data.reduce((s, q) => s | bit(q), 0n);
-      if (bitCount(mask) !== n || (mask & start)) return null;
-      let pos = 0;
-      function layer() {
-        let rest = mask;
-        for (let j = 0; j < n; ++j) {
-          const gate = ops[pos + j];
-          if (gate?.[0] !== "h") return false;
-          rest ^= bit(gate[1][0]);
-        }
-        if (rest) return false;
-        pos += n;
-        return true;
-      }
-      if (!layer()) return null;
-      // X H prepares |−⟩ from |0⟩. Every controlled X on this target
-      // contributes a sign and leaves it separable. A local X H ... H X
-      // gadget must still be handled by block(), so verify all later uses.
-      let kickback, flag = 0n;
-      if (ops[pos]?.[0] === "x" && ops[pos + 1]?.[0] === "h") {
-        const q = ops[pos][1][0];
-        if (ops[pos + 1][1][0] === q && !(bit(q) & (mask | start)) &&
-            ops.slice(pos + 2).every(([op, qs]) => !qs.includes(q) ||
-              (qs.at(-1) === q && ["x", "cx", "ccx"].includes(op)))) {
-          kickback = q;
-          flag = bit(q);
-          pos += 2;
-        }
-      }
-      const bdd = oracleDiagram(data, limit), {and, xor} = bdd;
-      const initial = Array.from({length: poly.n}, (_, i) => Number(Boolean(start & bit(i))));
-      let zero = 1;
-      for (const [j, q] of data.entries()) {
-        initial[q] = bdd.variable(j);
-        zero = and(zero, xor(1, initial[q]));
-      }
-      let global = 0;
-      function block() {
-        const wire = initial.slice(), phase = [0, 0, 0], hadamard = new Set();
-        // Add a conditional multiple of π/4 to three Boolean bit planes.
-        function turn(control, k) {
-          for (let i = 0; i < 3; ++i) if (k & (1 << i)) {
-            let carry = control;
-            for (let j = i; j < 3 && carry; ++j) {
-              const a = phase[j];
-              phase[j] = xor(a, carry);
-              carry = and(a, carry);
-            }
-          }
-        }
-        const from = pos;
-        while (pos < ops.length) {
-          const [op, qs, angle] = ops[pos];
-          const t = qs.at(-1), a = wire[t];
-          if (op === "h") {
-            if (!hadamard.size && layer()) {
-              if (pos - n === from || wire.some((w, q) => w !== initial[q])) return null;
-              if (phase[0] > 1 || phase[1] > 1) return null;
-              global += 2 * phase[0] + 4 * phase[1];
-              return phase[2];
-            }
-            if (!hadamard.delete(t)) hadamard.add(t);
-          } else {
-            if (qs.slice(0, -1).some(q => hadamard.has(q))) return null;
-            const control = qs.slice(0, -1).reduce((p, q) => and(p, wire[q]), 1);
-            if (op === "x" || op === "cx" || op === "ccx") {
-              if (t === kickback) turn(control, 4);
-              else if (hadamard.has(t)) turn(and(control, a), 4);
-              else wire[t] = xor(a, control);
-            } else if (hadamard.has(t)) return null;
-            else if (op === "z" || op === "cz" || op === "ccz") turn(and(control, a), 4);
-            else if (op === "swap" || op === "cswap") {
-              const q = qs.at(-2);
-              const change = and(op === "swap" ? 1 : wire[qs[0]], xor(wire[q], a));
-              wire[q] = xor(wire[q], change);
-              wire[t] = xor(a, change);
-            } else if (Object.hasOwn(_PHASES, op) || ["p","u1","cp","cu1","rz","rzz"].includes(op)) {
-              const info = {};
-              _rotation(_PHASES[op] ?? angle, info);
-              if (info.turns === undefined) return null;
-              if (op === "rz" || op === "rzz") global -= info.turns;
-              turn(op === "rzz" ? xor(control, a) : and(control, a), info.turns);
-            } else return null;
-          }
-          ++pos;
-        }
-        return null;
-      }
-      let oracle = null, iterations = 0;
-      while (pos < ops.length) {
-        const phase = block();
-        if (phase === null) return null;
-        if (oracle === null) oracle = phase;
-        if (phase !== oracle) {
-          if (phase !== xor(oracle, 1)) return null;
-          global += 8;
-        }
-        const reflection = block();
-        // H (I - 2|0><0|) H is the negative of conventional diffusion.
-        if (reflection === zero) global += 8;
-        else if (reflection !== xor(zero, 1)) return null;
-        ++iterations;
-      }
-      if (!iterations) return null;
-      const N = bit(n), M = bdd.count(oracle);
-      // Raise the integer numerator of D O to k in log(k) products.
-      const multiply = ([a,b,c,d], [e,f,g,h]) =>
-        [a*e+b*g, a*f+b*h, c*e+d*g, c*f+d*h];
-      let matrix = [N-2n*M, -2n*M, 2n*(N-M), N-2n*M], row = [1n,0n,0n,1n];
-      for (let k = iterations; k; k = Math.floor(k/2)) {
-        if (k % 2) row = multiply(row, matrix);
-        if (k > 1) matrix = multiply(matrix, matrix);
-      }
-      let nums = [row[0] + row[1], row[2] + row[3]];
-      const both = absInt(nums[0]) | absInt(nums[1]);
-      const shift = indexOfBit(both & -both);
-      nums = nums.map(v => v >> BigInt(shift));
-      const extra = flag ? 1 : 0;
-      const power = (2*iterations + 1)*n - 2*shift + extra, zeta = Boolean(global & 1);
-      const summary = Object.freeze({method: "grover", closed: true, hidden: poly.hidden, remaining: 0,
-        data: n, ancillas: poly.n - n - extra, kickback, marked: M, iterations, global: global & 15, power, zeta, weighted: false});
-      const coeffs = nums.map(v => new Cyclotomic(v, 0n, 0n, 0n).turn(global >> 1));
-      if (flag) coeffs.push(...coeffs.map(z => z.turn(4)));
-      const which = x => (x & ~(mask | flag)) !== start ? -1 : bdd.test(oracle, x) + (x & flag ? 2 : 0);
-      const values = coeffs.map(z => phaseResult(z, power, zeta)), outside = phaseResult(NIL, 0);
-      const read = x => values[which(x)] ?? outside;
-      read.score = x => read(x).score;
-      read.summary = summary;
-      read.contract = x => {
-        const i = which(x);
-        return scalarEquation(x, coeffs[i] ?? NIL, [], summary, _ONE, "", {}, values[i] ?? outside);
-      };
-      const complement = xor(oracle, 1);
-      function words(id, k) {
-        const xs = bdd.words(id, start, k);
-        return flag ? xs.concat(xs.map(x => x | flag)).sort(compare).slice(0, k) : xs;
-      }
-      read.support = k => {
-        const diff = compare(absInt(nums[1]), absInt(nums[0]));
-        if (!diff) return words(1, k);
-        const high = diff > 0 ? oracle : complement;
-        const low = diff > 0 ? complement : oracle;
-        const list = words(high, k);
-        return list.concat(words(low, k - list.length));
-      };
-      return read;
+  // Exact 1-qubit Clifford action in Z[ω] / 2^(pow/2) for verifying phase-kickback preparation & cleanup:
+  function applyKickbackClifford(state, op) {
+    let {c0, c1, pow} = state;
+    if (op === "x") [c0, c1] = [c1, c0];
+    else if (op === "z") c1 = c1.turn(4);
+    else if (op === "y") [c0, c1] = [c1.turn(6), c0.turn(2)];
+    else if (op === "s") c1 = c1.turn(2);
+    else if (op === "sdg") c1 = c1.turn(6);
+    else if (op === "h") { [c0, c1] = [c0.add(c1), c0.sub(c1)]; pow += 1; }
+    else return null;
+    // Cancel common factors of 2 whenever pow >= 2 and all 8 cyclotomic integer entries are even:
+    const evenCyc = z => !(z.a & 1n) && !(z.b & 1n) && !(z.c & 1n) && !(z.d & 1n);
+    const halfCyc = z => new Cyclotomic(z.a >> 1n, z.b >> 1n, z.c >> 1n, z.d >> 1n, z.exponent);
+    while (pow >= 2 && evenCyc(c0) && evenCyc(c1)) {
+      c0 = halfCyc(c0);
+      c1 = halfCyc(c1);
+      pow -= 2;
     }
-    // Allow an adjacent H on the target of the final phase gadget.
-    try { return recognize(size) || recognize(size - 1); }
-    catch (e) { if (e === limit) return null; throw e; }
+    return {c0, c1, pow};
+  }
+
+  // Verify H(data) [ O H(data) R_0 H(data) ]^k before CCX decomposition.
+  // Both O and R_0 must restore all workspace and preserve any kickback state
+  // (including kickback ancillas prepared before/after H(data) and cleaned up at readout).
+  function groverReader(poly, gates, start) {
+    const rawOps = gates.filter(([op]) => op !== "barrier" && op !== "id");
+    if (!rawOps.length) return null;
+    const limit = {};
+
+    function tryWithKickback(opsIn, extKickback = undefined, kbEndState = null) {
+      const ops = opsIn.slice();
+      if (ops[0]?.[0] !== "h" || ops.at(-1)?.[0] !== "h") return null;
+      groupReflectionLayers(ops);
+      let size = 0;
+      while (ops.at(-1 - size)?.[0] === "h") ++size;
+
+      function recognize(n) {
+        if (n < 1 || n > 1024 || ops.length < 3*n + 2) return null;
+        const data = ops.slice(-n).map(([, [q]]) => q).sort((a, b) => a - b);
+        const mask = data.reduce((s, q) => s | bit(q), 0n);
+        if (bitCount(mask) !== n || (mask & start)) return null;
+        if (extKickback !== undefined && (bit(extKickback) & mask)) return null;
+        let pos = 0;
+        function layer() {
+          let rest = mask;
+          for (let j = 0; j < n; ++j) {
+            const gate = ops[pos + j];
+            if (gate?.[0] !== "h") return false;
+            rest ^= bit(gate[1][0]);
+          }
+          if (rest) return false;
+          pos += n;
+          return true;
+        }
+        if (!layer()) return null;
+        let kickback = extKickback, flag = 0n;
+        let kbC0 = UNIT, kbC1 = NIL, kbPow = 0;
+        if (kickback !== undefined && kbEndState) {
+          kbC0 = kbEndState.c0; kbC1 = kbEndState.c1; kbPow = kbEndState.pow;
+          if (kbC0.nonzero() && kbC1.nonzero()) flag = bit(kickback);
+        } else if (kickback === undefined && ops[pos]?.[0] === "x" && ops[pos + 1]?.[0] === "h") {
+          const q = ops[pos][1][0];
+          if (ops[pos + 1][1][0] === q && !(bit(q) & (mask | start)) &&
+              ops.slice(pos + 2).every(([op, qs]) => !qs.includes(q) ||
+                (qs.at(-1) === q && ["x", "cx", "ccx"].includes(op)))) {
+            kickback = q;
+            flag = bit(q);
+            kbC0 = UNIT; kbC1 = UNIT.turn(4); kbPow = 1;
+            pos += 2;
+          }
+        }
+        const bdd = oracleDiagram(data, limit), {and, xor} = bdd;
+        const initial = Array.from({length: poly.n}, (_, i) =>
+          i === kickback ? 0 : Number(Boolean(start & bit(i))));
+        let zero = 1;
+        for (const [j, q] of data.entries()) {
+          initial[q] = bdd.variable(j);
+          zero = and(zero, xor(1, initial[q]));
+        }
+        let global = 0;
+        function block() {
+          const wire = initial.slice(), phase = [0, 0, 0], hadamard = new Set();
+          function turn(control, k) {
+            for (let i = 0; i < 3; ++i) if (k & (1 << i)) {
+              let carry = control;
+              for (let j = i; j < 3 && carry; ++j) {
+                const a = phase[j];
+                phase[j] = xor(a, carry);
+                carry = and(a, carry);
+              }
+            }
+          }
+          const from = pos;
+          while (pos < ops.length) {
+            const [op, qs, angle] = ops[pos];
+            const t = qs.at(-1), a = wire[t];
+            if (op === "h") {
+              if (!hadamard.size && layer()) {
+                if (pos - n === from || wire.some((w, q) => w !== initial[q])) return null;
+                if (phase[0] > 1 || phase[1] > 1) return null;
+                global += 2 * phase[0] + 4 * phase[1];
+                return phase[2];
+              }
+              if (!hadamard.delete(t)) hadamard.add(t);
+            } else {
+              if (qs.slice(0, -1).some(q => hadamard.has(q))) return null;
+              const control = qs.slice(0, -1).reduce((p, q) => and(p, wire[q]), 1);
+              if (op === "x" || op === "cx" || op === "ccx") {
+                if (t === kickback) turn(control, 4);
+                else if (hadamard.has(t)) turn(and(control, a), 4);
+                else wire[t] = xor(a, control);
+              } else if (hadamard.has(t)) return null;
+              else if (op === "z" || op === "cz" || op === "ccz") turn(and(control, a), 4);
+              else if (op === "swap" || op === "cswap") {
+                const q = qs.at(-2);
+                const change = and(op === "swap" ? 1 : wire[qs[0]], xor(wire[q], a));
+                wire[q] = xor(wire[q], change);
+                wire[t] = xor(a, change);
+              } else if (Object.hasOwn(_PHASES, op) || ["p","u1","cp","cu1","rz","rzz"].includes(op)) {
+                const info = {};
+                _rotation(_PHASES[op] ?? angle, info);
+                if (info.turns === undefined) return null;
+                if (op === "rz" || op === "rzz") global -= info.turns;
+                turn(op === "rzz" ? xor(control, a) : and(control, a), info.turns);
+              } else return null;
+            }
+            ++pos;
+          }
+          return null;
+        }
+        let oracle = null, iterations = 0;
+        while (pos < ops.length) {
+          const phase = block();
+          if (phase === null) return null;
+          if (oracle === null) oracle = phase;
+          if (phase !== oracle) {
+            if (phase !== xor(oracle, 1)) return null;
+            global += 8;
+          }
+          const reflection = block();
+          if (reflection === zero) global += 8;
+          else if (reflection !== xor(zero, 1)) return null;
+          ++iterations;
+        }
+        if (!iterations) return null;
+        const N = bit(n), M = bdd.count(oracle);
+        const multiply = ([a,b,c,d], [e,f,g,h]) =>
+          [a*e+b*g, a*f+b*h, c*e+d*g, c*f+d*h];
+        let matrix = [N-2n*M, -2n*M, 2n*(N-M), N-2n*M], row = [1n,0n,0n,1n];
+        for (let k = iterations; k; k = Math.floor(k/2)) {
+          if (k % 2) row = multiply(row, matrix);
+          if (k > 1) matrix = multiply(matrix, matrix);
+        }
+        let nums = [row[0] + row[1], row[2] + row[3]];
+        const both = absInt(nums[0]) | absInt(nums[1]);
+        const shift = indexOfBit(both & -both);
+        nums = nums.map(v => v >> BigInt(shift));
+        const hasKb = kickback !== undefined ? 1 : 0;
+        const power = (2*iterations + 1)*n - 2*shift + kbPow, zeta = Boolean(global & 1);
+        const summary = Object.freeze({method: "grover", closed: true, hidden: poly.hidden, remaining: 0,
+          data: n, ancillas: poly.n - n - hasKb, kickback, marked: M, iterations, global: global & 15, power, zeta, weighted: false});
+        const baseCoeffs = nums.map(v => new Cyclotomic(v, 0n, 0n, 0n).turn(global >> 1));
+        let fixedOut = start;
+        let coeffs;
+        if (kickback !== undefined) {
+          fixedOut &= ~bit(kickback);
+          if (flag) {
+            coeffs = [...baseCoeffs.map(z => z.mul(kbC0)), ...baseCoeffs.map(z => z.mul(kbC1))];
+          } else if (kbC1.nonzero()) {
+            fixedOut |= bit(kickback);
+            coeffs = baseCoeffs.map(z => z.mul(kbC1));
+          } else {
+            coeffs = baseCoeffs.map(z => z.mul(kbC0));
+          }
+        } else {
+          coeffs = baseCoeffs;
+        }
+        const which = x => (x & ~(mask | flag)) !== fixedOut ? -1 : bdd.test(oracle, x) + (flag && (x & flag) ? 2 : 0);
+        const values = coeffs.map(z => phaseResult(z, power, zeta)), outside = phaseResult(NIL, 0);
+        const read = x => values[which(x)] ?? outside;
+        read.score = x => read(x).score;
+        read.summary = summary;
+        read.contract = x => {
+          const i = which(x);
+          return scalarEquation(x, coeffs[i] ?? NIL, [], summary, _ONE, "", {}, values[i] ?? outside);
+        };
+        const complement = xor(oracle, 1);
+        function words(id, k) {
+          const xs = bdd.words(id, fixedOut, k);
+          return flag ? xs.concat(xs.map(x => x | flag)).sort(compare).slice(0, k) : xs;
+        }
+        read.support = k => {
+          const diff = compare(absInt(nums[1]), absInt(nums[0]));
+          if (!diff) return words(1, k);
+          const high = diff > 0 ? oracle : complement;
+          const low = diff > 0 ? complement : oracle;
+          const list = words(high, k);
+          return list.concat(words(low, k - list.length));
+        };
+        return read;
+      }
+      return recognize(size) || recognize(size - 1);
+    }
+
+    try {
+      const direct = tryWithKickback(rawOps);
+      if (direct) return direct;
+
+      // Detect a dedicated phase-kickback ancilla wire prepared into ±|−⟩ before the first multi-qubit gate
+      // and optionally cleaned up by 1-qubit Cliffords after the last multi-qubit gate:
+      let first2 = -1, last2 = -1;
+      for (let i = 0; i < rawOps.length; ++i) {
+        if (rawOps[i][1].length > 1) {
+          if (first2 < 0) first2 = i;
+          last2 = i;
+        }
+      }
+      if (first2 >= 0) {
+        const candKbs = new Set();
+        for (let i = first2; i <= last2; ++i) {
+          const [op, qs] = rawOps[i];
+          if (qs.length > 1 && (op === "cx" || op === "ccx")) candKbs.add(qs.at(-1));
+        }
+        for (const kb of candKbs) {
+          let validBody = true;
+          for (let i = first2; i <= last2; ++i) {
+            const [op, qs] = rawOps[i];
+            if (qs.includes(kb) && !(qs.at(-1) === kb && (op === "x" || op === "cx" || op === "ccx"))) {
+              validBody = false; break;
+            }
+          }
+          if (!validBody) continue;
+          const b0 = (start & bit(kb)) ? 1 : 0;
+          let st = {c0: b0 ? NIL : UNIT, c1: b0 ? UNIT : NIL, pow: 0};
+          for (let i = 0; i < first2 && st; ++i) {
+            const [op, qs, ang] = rawOps[i];
+            if (qs[0] === kb) st = ang === null ? applyKickbackClifford(st, op) : null;
+          }
+          // Must enter the multi-qubit body in an exact eigenstate proportional to |−⟩ (c1 === -c0):
+          if (!st || !st.c0.nonzero() || !st.c1.equals(st.c0.turn(4))) continue;
+          for (let i = last2 + 1; i < rawOps.length && st; ++i) {
+            const [op, qs, ang] = rawOps[i];
+            if (qs[0] === kb) st = ang === null ? applyKickbackClifford(st, op) : null;
+          }
+          if (!st) continue;
+          const stripped = rawOps.filter((_, i) => !((i < first2 || i > last2) && rawOps[i][1][0] === kb));
+          const found = tryWithKickback(stripped, kb, st);
+          if (found) return found;
+        }
+      }
+      return null;
+    } catch (e) { if (e === limit) return null; throw e; }
   }
 
   // Direct Oracle --------------------------------------------------------
@@ -6843,8 +6933,8 @@ function createWidV7(kernelFactory) {
     const ufParent = Int32Array.from({length: n}, (_, i) => i);
     const bfsVis = new Uint8Array(n), bfsQueue = new Int32Array(n);
 
-    // Allocate WebAssembly SIMD128 Upper-Triangular BLAS-3 WY (B = 128) workspace (uncapped, zero chord pruning):
-    const WY_B = 128, WY_K4 = 4 * WY_B;
+    // Allocate WebAssembly SIMD128 Upper-Triangular BLAS-3 WY (B = 64, 128-KiB L2 panel) workspace (uncapped, zero chord pruning):
+    const WY_B = 64, WY_K4 = 4 * WY_B;
     const bytesMat = N * N * 8, bytesVec = N * 8, bytesWY = WY_B * N * 8, bytesPanel = WY_K4 * N * 8;
     const offTre = 4096;
     const offTim = offTre + bytesMat;

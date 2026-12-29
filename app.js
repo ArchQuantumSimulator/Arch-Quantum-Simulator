@@ -664,6 +664,8 @@ h q[23];
       $("cutwidthBits").value = String(readCutwidthBits());
     };
   }
+  $("signalBits").value = "pfaffian";
+  $("allowEstimates").checked = false;
   syncOracleControls(false);
   if ($("candidateMode")) $("candidateMode").onchange = onEdit;
   $("allowEstimates").onchange = onEdit;
