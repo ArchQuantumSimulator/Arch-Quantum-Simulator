@@ -4822,32 +4822,55 @@ function createWidV7(kernelFactory) {
   }
 
   // Project past choices onto the remaining rows of the binary phase
-  // matrix. Only use a sparse stream when the number of distinct masks
-  // stays linear in the input size. The rank check needs no amplitudes.
-  function phaseStream(edges, mask, operand) {
-    const rows = new Map(), steps = [];
-    const capacity = 8n*BigInt(Math.max(16,edges.length));
-    let work = 0n, peak = 0;
-    function insert(v) {
-      while (v) {
-        const p = lowBit(v);
-        if (!rows.has(p)) { rows.set(p,v); return; }
-        v ^= rows.get(p);
+  // matrix. Uses the caller's full work budget (uncapped when budget === null)
+  // and compares natural vs greedy minimum-frontier elimination orders.
+  function phaseStream(edges, mask, operand, budget = null) {
+    function tryOrder(order) {
+      const rows = new Map(), steps = [];
+      let rem = mask, work = 0n, peak = 0;
+      function insert(v) {
+        while (v) {
+          const p = lowBit(v);
+          if (!rows.has(p)) { rows.set(p, v); return; }
+          v ^= rows.get(p);
+        }
       }
+      for (let idx = 0; idx < order.length; ++idx) {
+        const i = order[idx], p = bit(i);
+        const stepWork = bit(rows.size);
+        if (budget !== null && (stepWork > budget || work + stepWork > budget)) return null;
+        work += stepWork;
+        rem ^= p;
+        const flip = edges[i] & rem;
+        steps.push({p, flip, a: operand(i)});
+        const old = rows.get(p);
+        if (old) { rows.delete(p); insert(old ^ p); }
+        insert(flip);
+        if (budget !== null && bit(rows.size) > budget) return null;
+        peak = Math.max(peak, rows.size);
+      }
+      return {steps, work, peak};
     }
-    for (const i of phaseIndices(mask)) {
-      const p = bit(i);
-      work += bit(rows.size);
-      mask ^= p;
-      const flip = edges[i] & mask;
-      steps.push({p, flip, a:operand(i)});
-      const old = rows.get(p);
-      if (old) { rows.delete(p); insert(old ^ p); }
-      insert(flip);
-      if (bit(rows.size) > capacity) return null;
-      peak = Math.max(peak, rows.size);
+    const natural = [...phaseIndices(mask)];
+    const direct = tryOrder(natural);
+    if (direct && direct.peak <= 12) return direct;
+    const routed = [];
+    let rem = mask, front = 0n;
+    while (rem) {
+      const pool = (front & rem) || rem;
+      let bestI = -1, bestCost = 0x7fffffff;
+      for (const cand of phaseIndices(pool)) {
+        const c = bitCount((edges[cand] & rem) & ~front);
+        if (c < bestCost) { bestCost = c; bestI = cand; if (c === 0) break; }
+      }
+      routed.push(bestI);
+      rem ^= bit(bestI);
+      front = (front | (edges[bestI] & rem)) & rem;
     }
-    return {steps, work, peak};
+    const alt = tryOrder(routed);
+    if (!direct) return alt;
+    if (!alt) return direct;
+    return alt.work < direct.work ? alt : direct;
   }
 
   // Compile a signed polynomial sum. A vertex i has two scalar weights,
@@ -4979,7 +5002,8 @@ function createWidV7(kernelFactory) {
         });
       } else {
         if (!controls && !priority) {
-          const stream = phaseStream(edges, mask, operand);
+          const streamBudget = budget === null ? null : (budget > work ? budget - work : 0n);
+          const stream = phaseStream(edges, mask, operand, streamBudget);
           if (stream) {
             node.stream = stream.steps;
             liveRank = Math.max(liveRank, stream.peak);
