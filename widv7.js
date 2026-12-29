@@ -2795,19 +2795,52 @@ function createWidV7(kernelFactory) {
 
   // A column is a bitset of rotation indices, independent of the number
   // of physical wires. P[j] contains exactly i < j with g_j.f_i = 1.
-  // No sign table is indexed by the value of a whole history.
+  // Packed Uint32Array word columns avoid quadratic multi-kilobyte BigInt XOR churn.
   function phaseColumns(ops, key) {
-    const columns = new Map();
+    const Wo = Math.max(1, (ops.length + 31) >>> 5);
+    const wordCols = new Map();
     for (let j = 0; j < ops.length; ++j) {
-      const p = bit(j);
-      for (const b of _bits(ops[j][key])) columns.set(b, (columns.get(b) || 0n) | p);
+      const jw = j >>> 5, jm = (1 << (j & 31)) >>> 0;
+      let mask = ops[j][key];
+      for (let base = 0; mask; base += 32, mask >>= 32n) {
+        let v = Number(mask & 0xffffffffn) >>> 0;
+        while (v) {
+          const qb = base + 31 - Math.clz32(v & -v);
+          let col = wordCols.get(qb);
+          if (!col) { col = new Uint32Array(Wo); wordCols.set(qb, col); }
+          col[jw] |= jm;
+          v &= v - 1;
+        }
+      }
     }
+    let columnsCache = null;
+    const scratch = new Uint32Array(Wo);
     function project(mask) {
-      let result = 0n;
-      for (const b of _bits(mask)) result ^= columns.get(b) || 0n;
-      return result;
+      scratch.fill(0);
+      let any = false;
+      for (let base = 0; mask; base += 32, mask >>= 32n) {
+        let v = Number(mask & 0xffffffffn) >>> 0;
+        while (v) {
+          const col = wordCols.get(base + 31 - Math.clz32(v & -v));
+          if (col) {
+            any = true;
+            for (let w = 0; w < Wo; ++w) scratch[w] ^= col[w];
+          }
+          v &= v - 1;
+        }
+      }
+      return any ? wordsToBigInt(scratch, 0, Wo) : 0n;
     }
-    return {columns, project};
+    return {
+      get columns() {
+        if (!columnsCache) {
+          columnsCache = new Map();
+          for (const [qb, col] of wordCols) columnsCache.set(bit(qb), wordsToBigInt(col, 0, Wo));
+        }
+        return columnsCache;
+      },
+      project,
+    };
   }
 
   // Scan machine words without narrowing the mask itself to 32 bits.
@@ -5301,7 +5334,7 @@ function createWidV7(kernelFactory) {
   // s_p = t XOR parity(A), replace its two weights by the sum and
   // difference coefficients of that parity. Edges to the old neighbors
   // B contribute (-1)^(parity(A)*parity(B) + t*parity(B)).
-  function polynomialFrame({ops,mask}, support, budget, omit, symbolic) {
+  function polynomialFrame({ops,mask}, support, budget, omit, symbolic, skipEstimate = false) {
     const translations = mask & ~support;
     const F = phaseColumns(ops,"x"), G = phaseColumns(ops,"z");
     const edges = ops.map(({x,z},j) =>
@@ -5330,6 +5363,11 @@ function createWidV7(kernelFactory) {
     }
     let plan = foldPhaseGraph(edges, live, budget);
     if (!plan) {
+      if (skipEstimate) {
+        omit(ops[0]);
+        return {value: () => czero, dirs: [], translations: 0n, rotations: 0, factors: () => [],
+          fixed: 0, core: 0, depth: 0, liveRank: 0, work: 0n};
+      }
       const mandatory = substitutions.reduce((m,r) => m | r.p, 0n);
       const {keep, extra} = phaseEstimate(ops, edges, live, mandatory, budget);
       for (const i of phaseIndices(live & ~keep)) omit(ops[i]);
@@ -5700,7 +5738,7 @@ function createWidV7(kernelFactory) {
     const W = Math.max(1, (maxBit + 31) >>> 5);
     const mLen = ops.length;
     const pivBasis = new Int32Array(maxBit).fill(-1);
-    const basisM = new Uint32Array(maxBit * W), basisCode = new Uint32Array(maxBit * W);
+    const basisM = new Uint32Array(maxBit * W);
     const colWords = new Uint32Array(maxBit * W);
     const stepCode = new Uint32Array(mLen * W), stepAdded = new Int32Array(mLen).fill(-1);
     const curM = new Uint32Array(W);
@@ -5719,7 +5757,6 @@ function createWidV7(kernelFactory) {
             basisM.set(curM, id * W);
             const idw = id >>> 5, idm = (1 << (id & 31)) >>> 0;
             stepCode[cOff + idw] |= idm;
-            basisCode.set(stepCode.subarray(cOff, cOff + W), id * W);
             for (let kw = w; kw < W; ++kw) {
               let mv = curM[kw];
               while (mv) {
@@ -5734,7 +5771,7 @@ function createWidV7(kernelFactory) {
           }
           const rM = rIdx * W;
           for (let kw = w; kw < W; ++kw) curM[kw] ^= basisM[rM + kw];
-          for (let kw = 0; kw < W; ++kw) stepCode[cOff + kw] ^= basisCode[rM + kw];
+          stepCode[cOff + (rIdx >>> 5)] ^= (1 << (rIdx & 31)) >>> 0;
         }
       }
     }
@@ -5884,8 +5921,8 @@ function createWidV7(kernelFactory) {
     const tables = [], frames = [];
     const freeDirs = [];
     let polynomial = 0, fixed = 0, core = 0, depth = 0, liveRank = 0, work = 0n, translated = 0n;
-    function fold(group, budget) {
-      const frame = polynomialFrame(group, ref.support, budget, omit, symbolic);
+    function fold(group, budget, skipEstimate = false) {
+      const frame = polynomialFrame(group, ref.support, budget, omit, symbolic, skipEstimate);
       frames.push(frame);
       polynomial += frame.rotations;
       fixed += frame.fixed;
@@ -5924,7 +5961,7 @@ function createWidV7(kernelFactory) {
             4n*BigInt(Math.max(16,pending.length))*BigInt(Math.max(16,group.ops.length)) : null);
         const before = {omitted, distance, polynomial, fixed, core, depth, liveRank, work, translated,
           freeDirs:freeDirs.length, frames:frames.length};
-        fold(group, budget);
+        fold(group, budget, policy === "pfaffian");
         if (omitted > before.omitted) {
           // Folding fit the budget only by omitting rotations. Keep
           // them all instead: first the single-scalar ratio frames

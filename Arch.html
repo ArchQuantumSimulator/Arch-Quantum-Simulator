@@ -4037,19 +4037,52 @@ function createWidV7(kernelFactory) {
 
   // A column is a bitset of rotation indices, independent of the number
   // of physical wires. P[j] contains exactly i < j with g_j.f_i = 1.
-  // No sign table is indexed by the value of a whole history.
+  // Packed Uint32Array word columns avoid quadratic multi-kilobyte BigInt XOR churn.
   function phaseColumns(ops, key) {
-    const columns = new Map();
+    const Wo = Math.max(1, (ops.length + 31) >>> 5);
+    const wordCols = new Map();
     for (let j = 0; j < ops.length; ++j) {
-      const p = bit(j);
-      for (const b of _bits(ops[j][key])) columns.set(b, (columns.get(b) || 0n) | p);
+      const jw = j >>> 5, jm = (1 << (j & 31)) >>> 0;
+      let mask = ops[j][key];
+      for (let base = 0; mask; base += 32, mask >>= 32n) {
+        let v = Number(mask & 0xffffffffn) >>> 0;
+        while (v) {
+          const qb = base + 31 - Math.clz32(v & -v);
+          let col = wordCols.get(qb);
+          if (!col) { col = new Uint32Array(Wo); wordCols.set(qb, col); }
+          col[jw] |= jm;
+          v &= v - 1;
+        }
+      }
     }
+    let columnsCache = null;
+    const scratch = new Uint32Array(Wo);
     function project(mask) {
-      let result = 0n;
-      for (const b of _bits(mask)) result ^= columns.get(b) || 0n;
-      return result;
+      scratch.fill(0);
+      let any = false;
+      for (let base = 0; mask; base += 32, mask >>= 32n) {
+        let v = Number(mask & 0xffffffffn) >>> 0;
+        while (v) {
+          const col = wordCols.get(base + 31 - Math.clz32(v & -v));
+          if (col) {
+            any = true;
+            for (let w = 0; w < Wo; ++w) scratch[w] ^= col[w];
+          }
+          v &= v - 1;
+        }
+      }
+      return any ? wordsToBigInt(scratch, 0, Wo) : 0n;
     }
-    return {columns, project};
+    return {
+      get columns() {
+        if (!columnsCache) {
+          columnsCache = new Map();
+          for (const [qb, col] of wordCols) columnsCache.set(bit(qb), wordsToBigInt(col, 0, Wo));
+        }
+        return columnsCache;
+      },
+      project,
+    };
   }
 
   // Scan machine words without narrowing the mask itself to 32 bits.
@@ -4204,85 +4237,151 @@ function createWidV7(kernelFactory) {
     return {plan, turns, offset, symbolic};
   }
 
-  function signalReference(bits, plan, start) {
-    const rows = bits.map(b => ({x:0n, z:b, k:start & b ? 2 : 0, pivot:0n}));
-    const pivots = new Map();
-    let word = start, turns = 0;
-    function pivot(r, b) {
-      if (!b) return;
-      r.pivot = b;
-      pivots.set(b, r);
-      for (const a of rows) if (a !== r && (a.x & b)) {
-        a.k = (a.k + r.k + 2*signalParity(a.z & r.x)) & 3;
-        a.x ^= r.x;
-        a.z ^= r.z;
-      }
+  function bigIntToWords(mask, dst, off, W) {
+    for (let w = 0; w < W; ++w) {
+      dst[off + w] = mask ? (Number(mask & 0xffffffffn) >>> 0) : 0;
+      if (mask) mask >>= 32n;
     }
-    // H and CX change just one X column. Restore its pivot and check
-    // whether a formerly diagonal generator now contributes a free bit.
-    function update(b) {
-      const r = pivots.get(b);
-      if (r) {
-        if (r.x & b) pivot(r, b);
-        else {
-          pivots.delete(b);
-          r.pivot = 0n;
-          pivot(r, lowBit(r.x));
+  }
+  function wordsToBigInt(src, off, W) {
+    let hi = W - 1;
+    while (hi >= 0 && src[off + hi] === 0) --hi;
+    if (hi < 0) return 0n;
+    let res = BigInt(src[off + hi] >>> 0);
+    for (let w = hi - 1; w >= 0; --w) res = (res << 32n) | BigInt(src[off + w] >>> 0);
+    return res;
+  }
+  function dotWords(A, aOff, B, bOff, W) {
+    let x = 0;
+    for (let w = 0; w < W; ++w) x ^= A[aOff + w] & B[bOff + w];
+    return parity32(x);
+  }
+  function xorWords(A, aOff, B, bOff, W) {
+    for (let w = 0; w < W; ++w) A[aOff + w] ^= B[bOff + w];
+  }
+  function lowBitWordIndex(A, off, W) {
+    for (let w = 0; w < W; ++w) {
+      const v = A[off + w];
+      if (v) return (w << 5) + 31 - Math.clz32(v & -v);
+    }
+    return -1;
+  }
+
+  function signalReference(bits, plan, start) {
+    const n = bits.length, W = Math.max(1, (n + 31) >>> 5);
+    const rowX = new Uint32Array(n * W), rowZ = new Uint32Array(n * W);
+    const rowK = new Uint8Array(n);
+    const rowPiv = new Int32Array(n).fill(-1), pivRow = new Int32Array(n).fill(-1);
+    const wordW = new Uint32Array(W);
+    bigIntToWords(start, wordW, 0, W);
+    for (let q = 0; q < n; ++q) {
+      const qw = q >>> 5, qm = (1 << (q & 31)) >>> 0;
+      rowZ[q * W + qw] = qm;
+      if (wordW[qw] & qm) rowK[q] = 2;
+    }
+    let turns = 0;
+    function pivot(rIdx, bBit) {
+      if (bBit < 0) return;
+      rowPiv[rIdx] = bBit;
+      pivRow[bBit] = rIdx;
+      const bw = bBit >>> 5, bm = (1 << (bBit & 31)) >>> 0, rOff = rIdx * W, rk = rowK[rIdx];
+      for (let a = 0; a < n; ++a) {
+        if (a === rIdx) continue;
+        const aOff = a * W;
+        if (rowX[aOff + bw] & bm) {
+          rowK[a] = (rowK[a] + rk + 2 * dotWords(rowZ, aOff, rowX, rOff, W)) & 3;
+          xorWords(rowX, aOff, rowX, rOff, W);
+          xorWords(rowZ, aOff, rowZ, rOff, W);
         }
       }
-      const extra = rows.find(a => !a.pivot && a.x);
-      if (extra) pivot(extra, lowBit(extra.x));
     }
-    for (const [op, a, b] of plan) {
-      const u = bits[a];
+    function update(bBit) {
+      const rIdx = pivRow[bBit];
+      const bw = bBit >>> 5, bm = (1 << (bBit & 31)) >>> 0;
+      if (rIdx >= 0) {
+        if (rowX[rIdx * W + bw] & bm) pivot(rIdx, bBit);
+        else {
+          pivRow[bBit] = -1;
+          rowPiv[rIdx] = -1;
+          pivot(rIdx, lowBitWordIndex(rowX, rIdx * W, W));
+        }
+      }
+      for (let a = 0; a < n; ++a) {
+        if (rowPiv[a] < 0) {
+          const lb = lowBitWordIndex(rowX, a * W, W);
+          if (lb >= 0) { pivot(a, lb); break; }
+        }
+      }
+    }
+    for (let i = 0; i < plan.length; ++i) {
+      const [op, a, b] = plan[i];
+      if (op === "r") continue;
+      const aw = a >>> 5, am = (1 << (a & 31)) >>> 0;
       if (op === "h") {
-        // The other input of this H is either absent or has relative
-        // phase 1, i, -1 or -i. Follow the nonzero butterfly output.
-        const r = pivots.get(u);
-        const k = r?.x === u ? (r.k + 2*signalParity(r.z & word)) & 3 : null;
-        const one = word & u;
-        word &= ~u;
-        if (k === 2) { word |= u; if (one) turns += 8; }
+        const rIdx = pivRow[a];
+        let singleX = false;
+        if (rIdx >= 0 && rowX[rIdx * W + aw] === am) {
+          singleX = true;
+          for (let w = 0; w < W; ++w) if (w !== aw && rowX[rIdx * W + w] !== 0) { singleX = false; break; }
+        }
+        const k = singleX ? (rowK[rIdx] + 2 * dotWords(rowZ, rIdx * W, wordW, 0, W)) & 3 : null;
+        const one = (wordW[aw] & am) !== 0;
+        wordW[aw] &= ~am;
+        if (k === 2) { wordW[aw] |= am; if (one) turns += 8; }
         if (k === 1) turns += 2;
         if (k === 3) turns -= 2;
-        for (const g of rows) {
-          if (g.x & g.z & u) g.k ^= 2;
-          if ((g.x ^ g.z) & u) { g.x ^= u; g.z ^= u; }
+        for (let g = 0; g < n; ++g) {
+          const gOff = g * W, gx = (rowX[gOff + aw] & am) !== 0, gz = (rowZ[gOff + aw] & am) !== 0;
+          if (gx && gz) rowK[g] ^= 2;
+          if (gx !== gz) { rowX[gOff + aw] ^= am; rowZ[gOff + aw] ^= am; }
         }
-        update(u);
+        update(a);
       } else if (op === "s") {
-        if (word & u) turns += 4*b;
-        for (const g of rows) if (g.x & u) {
-          g.k = (g.k + b) & 3;
-          if (b & 1) g.z ^= u;
+        if (wordW[aw] & am) turns += 4 * b;
+        for (let g = 0; g < n; ++g) {
+          const gOff = g * W;
+          if (rowX[gOff + aw] & am) {
+            rowK[g] = (rowK[g] + b) & 3;
+            if (b & 1) rowZ[gOff + aw] ^= am;
+          }
         }
       } else if (op === "cx") {
-        const v = bits[b];
-        if (word & u) word ^= v;
-        for (const g of rows) {
-          if (g.x & u) g.x ^= v;
-          if (g.z & v) g.z ^= u;
+        const bw = b >>> 5, bm = (1 << (b & 31)) >>> 0;
+        if (wordW[aw] & am) wordW[bw] ^= bm;
+        for (let g = 0; g < n; ++g) {
+          const gOff = g * W;
+          if (rowX[gOff + aw] & am) rowX[gOff + bw] ^= bm;
+          if (rowZ[gOff + bw] & bm) rowZ[gOff + aw] ^= am;
         }
-        update(v);
+        update(b);
       } else if (op === "x") {
-        word ^= u;
-        for (const g of rows) if (g.z & u) g.k ^= 2;
+        wordW[aw] ^= am;
+        for (let g = 0; g < n; ++g) if (rowZ[g * W + aw] & am) rowK[g] ^= 2;
       }
     }
-    let support = 0n, pureX = true;
-    for (const [p, g] of pivots) {
-      support |= p;
-      if (g.x !== p) pureX = false;
+    const word = wordsToBigInt(wordW, 0, W);
+    const pivots = new Map();
+    const supW = new Uint32Array(W);
+    for (let g = 0; g < n; ++g) {
+      const bBit = rowPiv[g];
+      if (bBit < 0) continue;
+      const pMask = bits[bBit];
+      supW[bBit >>> 5] |= (1 << (bBit & 31)) >>> 0;
+      pivots.set(pMask, {
+        x: wordsToBigInt(rowX, g * W, W),
+        z: wordsToBigInt(rowZ, g * W, W),
+        k: rowK[g],
+        pivot: pMask,
+      });
     }
-    // Split a displacement into coordinates in the affine support and a
-    // unique translation t outside it. The pivot bits are the coordinates.
+    const support = wordsToBigInt(supW, 0, W);
     function shift(x) {
       const coords = x & support;
       let a = {x:0n, z:0n, k:0};
       for (let m = coords; m; m &= m-1n) a = pauliProduct(a, pivots.get(lowBit(m)));
       return {t:x ^ a.x, z:a.z, k:(a.k + 2*signalParity(a.z & word)) & 3, coords};
     }
-    return {word, turns, support, pivots, pureX, shift};
+    return {word, turns, support, pivots, shift, _words: {W, rowX, rowZ, rowK, pivRow, wordW, supW}};
   }
 
   // Move rotations through their Clifford suffix via U R(P) = R(UPU†) U.
@@ -4290,32 +4389,131 @@ function createWidV7(kernelFactory) {
   // bits for a sign (-1)^(m.coords). A Pauli permutes these labels by XOR,
   // multiplying by i^k (-1)^(z.label). Keep the original gate order.
   function signalRotations(bits, plan, ref) {
-    const xs = bits.map(x => ({x, z:0n, k:0})), zs = bits.map(z => ({x:0n, z, k:0}));
+    const n = bits.length;
+    const rw = ref._words;
+    if (!rw) {
+      const xs = bits.map(x => ({x, z:0n, k:0})), zs = bits.map(z => ({x:0n, z, k:0}));
+      const rotations = [];
+      for (let i = plan.length - 1; i >= 0; --i) {
+        const [op,a,b] = plan[i];
+        switch (op) {
+          case "h": [xs[a], zs[a]] = [zs[a], xs[a]]; break;
+          case "s":
+            if (b & 1) xs[a] = pauliProduct(xs[a], zs[a]);
+            xs[a].k = (xs[a].k + b) & 3;
+            break;
+          case "cx":
+            xs[a] = pauliProduct(xs[a], xs[b]);
+            zs[b] = pauliProduct(zs[b], zs[a]);
+            break;
+          case "x": zs[a].k ^= 2; break;
+          case "r": {
+            const p = zs[a], d = ref.shift(p.x);
+            let x = d.t;
+            for (const [bit, g] of ref.pivots) if (signalParity((d.z ^ p.z) & g.x)) x |= bit;
+            const z = (p.z & ~ref.support) | d.coords;
+            const k = (p.k - d.k + 2*signalParity(p.z & ref.word) + 2*signalParity(x & d.coords)) & 3;
+            rotations.push({x, z, k, theta:b, output:{...p}});
+            break;
+          }
+        }
+      }
+      return rotations.reverse();
+    }
+    const {W, rowX, rowZ, rowK, pivRow, wordW, supW} = rw;
+    const xsX = new Uint32Array(n * W), xsZ = new Uint32Array(n * W), xsK = new Uint8Array(n);
+    const zsX = new Uint32Array(n * W), zsZ = new Uint32Array(n * W), zsK = new Uint8Array(n);
+    for (let q = 0; q < n; ++q) {
+      const qw = q >>> 5, qm = (1 << (q & 31)) >>> 0;
+      xsX[q * W + qw] = qm;
+      zsZ[q * W + qw] = qm;
+    }
+    // Pre-transpose pivot g.x columns so `for ([bit, g] of ref.pivots) if (parity(dz & g.x)) x |= bit`
+    // evaluates in O(popcount(dz) * W) word XORs with zero BigInt allocations:
+    const colGX = new Uint32Array(n * W);
+    for (let bBit = 0; bBit < n; ++bBit) {
+      const rIdx = pivRow[bBit];
+      if (rIdx < 0) continue;
+      const bw = bBit >>> 5, bm = (1 << (bBit & 31)) >>> 0, rOff = rIdx * W;
+      for (let w = 0; w < W; ++w) {
+        let v = rowX[rOff + w];
+        while (v) {
+          const q = (w << 5) + 31 - Math.clz32(v & -v);
+          colGX[q * W + bw] |= bm;
+          v &= v - 1;
+        }
+      }
+    }
+    const tmpAX = new Uint32Array(W), tmpAZ = new Uint32Array(W);
+    const tmpCoords = new Uint32Array(W), tmpX = new Uint32Array(W), tmpZ = new Uint32Array(W);
     const rotations = [];
     for (let i = plan.length - 1; i >= 0; --i) {
-      const [op,a,b] = plan[i];
+      const [op, a, b] = plan[i];
       switch (op) {
-        case "h": [xs[a], zs[a]] = [zs[a], xs[a]]; break;
-        case "s":
-          if (b & 1) xs[a] = pauliProduct(xs[a], zs[a]);
-          xs[a].k = (xs[a].k + b) & 3;
-          break;
-        case "cx":
-          xs[a] = pauliProduct(xs[a], xs[b]);
-          zs[b] = pauliProduct(zs[b], zs[a]);
-          break;
-        case "x": zs[a].k ^= 2; break;
-        case "r": {
-          const p = zs[a], d = ref.shift(p.x);
-          let x = d.t;
-          const dz = d.z ^ p.z;
-          if (dz) {
-            if (ref.pureX) x |= dz & ref.support;
-            else for (const [bit, g] of ref.pivots) if (signalParity(dz & g.x)) x |= bit;
+        case "h": {
+          const aOff = a * W;
+          for (let w = 0; w < W; ++w) {
+            let t = xsX[aOff + w]; xsX[aOff + w] = zsX[aOff + w]; zsX[aOff + w] = t;
+            t = xsZ[aOff + w]; xsZ[aOff + w] = zsZ[aOff + w]; zsZ[aOff + w] = t;
           }
-          const z = (p.z & ~ref.support) | d.coords;
-          const k = (p.k - d.k + 2*signalParity(p.z & ref.word) + 2*signalParity(x & d.coords)) & 3;
-          rotations.push({x, z, k, theta:b, output:{...p}});
+          const tk = xsK[a]; xsK[a] = zsK[a]; zsK[a] = tk;
+          break;
+        }
+        case "s": {
+          const aOff = a * W;
+          if (b & 1) {
+            xsK[a] = (xsK[a] + zsK[a] + 2 * dotWords(xsZ, aOff, zsX, aOff, W)) & 3;
+            xorWords(xsX, aOff, zsX, aOff, W);
+            xorWords(xsZ, aOff, zsZ, aOff, W);
+          }
+          xsK[a] = (xsK[a] + b) & 3;
+          break;
+        }
+        case "cx": {
+          const aOff = a * W, bOff = b * W;
+          xsK[a] = (xsK[a] + xsK[b] + 2 * dotWords(xsZ, aOff, xsX, bOff, W)) & 3;
+          xorWords(xsX, aOff, xsX, bOff, W);
+          xorWords(xsZ, aOff, xsZ, bOff, W);
+          zsK[b] = (zsK[b] + zsK[a] + 2 * dotWords(zsZ, bOff, zsX, aOff, W)) & 3;
+          xorWords(zsX, bOff, zsX, aOff, W);
+          xorWords(zsZ, bOff, zsZ, aOff, W);
+          break;
+        }
+        case "x": zsK[a] ^= 2; break;
+        case "r": {
+          const pOff = a * W, pk = zsK[a];
+          tmpAX.fill(0); tmpAZ.fill(0);
+          let ak = 0;
+          for (let w = 0; w < W; ++w) {
+            let m = (tmpCoords[w] = zsX[pOff + w] & supW[w]);
+            while (m) {
+              const bitIdx = (w << 5) + 31 - Math.clz32(m & -m);
+              const rIdx = pivRow[bitIdx], rOff = rIdx * W;
+              ak = (ak + rowK[rIdx] + 2 * dotWords(tmpAZ, 0, rowX, rOff, W)) & 3;
+              xorWords(tmpAX, 0, rowX, rOff, W);
+              xorWords(tmpAZ, 0, rowZ, rOff, W);
+              m &= m - 1;
+            }
+          }
+          const dk = (ak + 2 * dotWords(tmpAZ, 0, wordW, 0, W)) & 3;
+          for (let w = 0; w < W; ++w) tmpX[w] = zsX[pOff + w] ^ tmpAX[w];
+          for (let w = 0; w < W; ++w) {
+            let dz = tmpAZ[w] ^ zsZ[pOff + w];
+            while (dz) {
+              const q = (w << 5) + 31 - Math.clz32(dz & -dz);
+              xorWords(tmpX, 0, colGX, q * W, W);
+              dz &= dz - 1;
+            }
+          }
+          for (let w = 0; w < W; ++w) tmpZ[w] = (zsZ[pOff + w] & ~supW[w]) | tmpCoords[w];
+          const k = (pk - dk + 2 * dotWords(zsZ, pOff, wordW, 0, W) + 2 * dotWords(tmpX, 0, tmpCoords, 0, W)) & 3;
+          rotations.push({
+            x: wordsToBigInt(tmpX, 0, W),
+            z: wordsToBigInt(tmpZ, 0, W),
+            k,
+            theta: b,
+            output: {x: wordsToBigInt(zsX, pOff, W), z: wordsToBigInt(zsZ, pOff, W), k: pk},
+          });
           break;
         }
       }
@@ -6378,7 +6576,7 @@ function createWidV7(kernelFactory) {
   // s_p = t XOR parity(A), replace its two weights by the sum and
   // difference coefficients of that parity. Edges to the old neighbors
   // B contribute (-1)^(parity(A)*parity(B) + t*parity(B)).
-  function polynomialFrame({ops,mask}, support, budget, omit, symbolic) {
+  function polynomialFrame({ops,mask}, support, budget, omit, symbolic, skipEstimate = false) {
     const translations = mask & ~support;
     const F = phaseColumns(ops,"x"), G = phaseColumns(ops,"z");
     const edges = ops.map(({x,z},j) =>
@@ -6407,6 +6605,11 @@ function createWidV7(kernelFactory) {
     }
     let plan = foldPhaseGraph(edges, live, budget);
     if (!plan) {
+      if (skipEstimate) {
+        omit(ops[0]);
+        return {value: () => czero, dirs: [], translations: 0n, rotations: 0, factors: () => [],
+          fixed: 0, core: 0, depth: 0, liveRank: 0, work: 0n};
+      }
       const mandatory = substitutions.reduce((m,r) => m | r.p, 0n);
       const {keep, extra} = phaseEstimate(ops, edges, live, mandatory, budget);
       for (const i of phaseIndices(live & ~keep)) omit(ops[i]);
@@ -6773,73 +6976,117 @@ function createWidV7(kernelFactory) {
   // amplitudes can be added, even when the sum cancels to zero.
   function jointPhaseFrame({ops, mask}, support, full, limit) {
     const translations = mask & ~support;
-    const basis = new Map(), columns = new Map(), steps = [];
-    // Use independent prefix directions in chronological order. A cut
-    // moves past at most one new direction, always the highest bit.
-    for (const op of ops) {
-      let m = op.x, code = 0n, added = 0n;
-      while (m) {
-        const p = lowBit(m), row = basis.get(p);
-        if (!row) {
-          added = bit(basis.size);
-          basis.set(p, {m, added});
-          for (const b of _bits(m)) columns.set(b, (columns.get(b) || 0n) | added);
-          code |= added;
-          break;
+    const maxBit = Math.max(1, bitLength(mask | support));
+    const W = Math.max(1, (maxBit + 31) >>> 5);
+    const mLen = ops.length;
+    const pivBasis = new Int32Array(maxBit).fill(-1);
+    const basisM = new Uint32Array(maxBit * W);
+    const colWords = new Uint32Array(maxBit * W);
+    const stepCode = new Uint32Array(mLen * W), stepAdded = new Int32Array(mLen).fill(-1);
+    const curM = new Uint32Array(W);
+    let bSize = 0;
+
+    for (let j = 0; j < mLen; ++j) {
+      bigIntToWords(ops[j].x, curM, 0, W);
+      const cOff = j * W;
+      for (let w = 0; w < W; ++w) {
+        while (curM[w]) {
+          const pBit = (w << 5) + 31 - Math.clz32(curM[w] & -curM[w]);
+          const rIdx = pivBasis[pBit];
+          if (rIdx < 0) {
+            const id = bSize++;
+            pivBasis[pBit] = id;
+            basisM.set(curM, id * W);
+            const idw = id >>> 5, idm = (1 << (id & 31)) >>> 0;
+            stepCode[cOff + idw] |= idm;
+            for (let kw = w; kw < W; ++kw) {
+              let mv = curM[kw];
+              while (mv) {
+                const qb = (kw << 5) + 31 - Math.clz32(mv & -mv);
+                colWords[qb * W + idw] |= idm;
+                mv &= mv - 1;
+              }
+            }
+            stepAdded[j] = id;
+            w = W;
+            break;
+          }
+          const rM = rIdx * W;
+          for (let kw = w; kw < W; ++kw) curM[kw] ^= basisM[rM + kw];
+          stepCode[cOff + (rIdx >>> 5)] ^= (1 << (rIdx & 31)) >>> 0;
         }
-        m ^= row.m;
-        code ^= row.added;
       }
-      steps.push({op, code, added});
     }
 
-    // Rows are linear tests on the prefix. Their slots are bits of the
-    // amplitude index. Row reduction also gives the XOR for each g_k.L.
+    const Wb = Math.max(1, (bSize + 31) >>> 5);
     const rows = new Map();
-    let live = 0, width = 0, prefix = bit(basis.size)-1n;
-    function insert(v, output = 0n, preferred = 0) {
+    let live = 0, width = 0;
+    const prefixW = new Uint32Array(Wb);
+    for (let id = 0; id < bSize; ++id) prefixW[id >>> 5] |= (1 << (id & 31)) >>> 0;
+    const vScratch = new Uint32Array(W), opZWords = new Uint32Array(W);
+
+    function insertWords(vArr, output = 0n, preferred = 0) {
       let test = 0;
-      while (v) {
-        const p = lowBit(v), row = rows.get(p);
-        if (!row) {
-          if (rows.size >= limit || rows.size >= 31) return -1;
-          const slot = (preferred || ((live+1) & ~live)) >>> 0;
-          rows.set(p, {v, slot, output});
-          live |= slot;
-          width = Math.max(width, 32 - Math.clz32(slot));
-          return test | slot;
+      for (let w = 0; w < Wb; ++w) {
+        while (vArr[w]) {
+          const pBit = (w << 5) + 31 - Math.clz32(vArr[w] & -vArr[w]);
+          const row = rows.get(pBit);
+          if (!row) {
+            if (rows.size >= limit || rows.size >= 31) return -1;
+            const slot = (preferred || ((live + 1) & ~live)) >>> 0;
+            const copy = new Uint32Array(Wb);
+            copy.set(vArr.subarray(0, Wb));
+            rows.set(pBit, {v: copy, slot, output});
+            live |= slot;
+            width = Math.max(width, 32 - Math.clz32(slot));
+            return test | slot;
+          }
+          const rv = row.v;
+          for (let kw = w; kw < Wb; ++kw) vArr[kw] ^= rv[kw];
+          test ^= row.slot;
+          output ^= row.output;
         }
-        v ^= row.v;
-        test ^= row.slot;
-        output ^= row.output;
       }
       return test;
     }
-    for (const b of _bits(translations)) if (insert(columns.get(b), b) < 0) return null;
+
+    for (const b of _bits(translations)) {
+      const qb = indexOfBit(b);
+      vScratch.set(colWords.subarray(qb * W, qb * W + Wb));
+      if (insertWords(vScratch, b) < 0) return null;
+    }
     const terminal = [...rows.values()].map(({slot, output}) => ({slot, output}));
-    for (let j = steps.length-1; j >= 0; --j) {
-      const step = steps[j], {op, code, added} = step;
+    const steps = new Array(mLen);
+    for (let j = mLen - 1; j >= 0; --j) {
+      const op = ops[j], cOff = j * W, added = stepAdded[j];
+      const adw = added >= 0 ? (added >>> 5) : 0, adm = added >= 0 ? ((1 << (added & 31)) >>> 0) : 0;
       let flip = 0;
       for (const row of rows.values()) {
-        if (signalParity(row.v & code)) flip |= row.slot;
-        row.v &= ~added;
+        if (dotWords(row.v, 0, stepCode, cOff, Wb)) flip |= row.slot;
+        if (added >= 0) row.v[adw] &= ~adm;
       }
-      // Only a row pivoting on the departing bit can become zero. In
-      // forward order this is the slot created by the current rotation.
-      const create = rows.get(added)?.slot || 0;
+      const create = added >= 0 ? (rows.get(added)?.slot || 0) : 0;
       if (create) { rows.delete(added); live ^= create; }
-      prefix ^= added;
-      let v = 0n;
-      for (const b of _bits(op.z & mask)) v ^= columns.get(b);
-      const common = live, test = insert(v & prefix, 0n, create);
+      if (added >= 0) prefixW[adw] ^= adm;
+      vScratch.fill(0, 0, Wb);
+      bigIntToWords(op.z & mask, opZWords, 0, W);
+      for (let w = 0; w < W; ++w) {
+        let zv = opZWords[w];
+        while (zv) {
+          const qb = (w << 5) + 31 - Math.clz32(zv & -zv);
+          const qOff = qb * W;
+          for (let kw = 0; kw < Wb; ++kw) vScratch[kw] ^= colWords[qOff + kw];
+          zv &= zv - 1;
+        }
+      }
+      for (let kw = 0; kw < Wb; ++kw) vScratch[kw] &= prefixW[kw];
+      const common = live, test = insertWords(vScratch, 0n, create);
       if (test < 0) return null;
       const jump = flip & common;
-      // The two indices of each XOR pair differ at the lowest bit of
-      // jump. Iterate only over subsets with that bit clear.
-      steps[j] = {op, test, jump, free:common ^ (jump & -jump),
-        create:2*create, consume:2*(live ^ common), change:parity32(jump & test) ? -1 : 1};
+      const [c, s] = sincos(op.theta / 2);
+      steps[j] = {op, c, s, test, jump, free: common ^ (jump & -jump),
+        create: 2 * create, consume: 2 * (live ^ common), change: parity32(jump & test) ? -1 : 1};
     }
-    for (const step of steps) [step.c, step.s] = sincos(step.op.theta/2);
 
     // For each common index i, a and b are the two histories separated
     // only by the retiring test. The cosine arm takes a+b, the sine arm
@@ -6889,15 +7136,23 @@ function createWidV7(kernelFactory) {
     return {value, candidates, transDirs, factors, width, rotations:ops.length, mask};
   }
 
-  function prepareSignals({n, gates, start}, policy, requireFull) {
-    const automatic = policy === "auto" || policy === "polynomial" || policy === "pfaffian", tableFree = automatic || policy === "phase";
-    const maxBits = tableFree ? 0 : policy;
+  function extractSignalFrontEnd({n, gates, start}) {
     const bits = Array.from({length:n}, (_, q) => bit(q));
     const signs = outputSigns(gates);
     const {plan, turns, offset, symbolic} = signalGates(signs.gates);
     const ref = signalReference(bits, plan, start);
     const rotations = signalRotations(bits, plan, ref), phases = [];
     const pending = outputPhases(rotations, phases);
+    const groups = independentSignals(pending);
+    return {bits, signs, plan, turns, offset, symbolic, ref, rotations, phases, pending, groups};
+  }
+
+  function prepareSignals({n, gates, start}, policy, requireFull, frontEnd = null) {
+    const automatic = policy === "auto" || policy === "polynomial" || policy === "pfaffian", tableFree = automatic || policy === "phase";
+    const maxBits = tableFree ? 0 : policy;
+    const {signs, plan, turns, offset, symbolic, ref, rotations, phases, pending, groups} =
+      frontEnd || extractSignalFrontEnd({n, gates, start});
+    for (const op of rotations) op.omitted = false;
     let omitted = 0, distance = 0;
     function omit(op) {
       op.omitted = true;
@@ -6905,12 +7160,11 @@ function createWidV7(kernelFactory) {
       distance += 2*Math.sin(Math.abs(op.theta)/4);
       return false;
     }
-    const groups = independentSignals(pending);
     const tables = [], frames = [];
     const freeDirs = [];
     let polynomial = 0, fixed = 0, core = 0, depth = 0, liveRank = 0, work = 0n, translated = 0n;
-    function fold(group, budget) {
-      const frame = polynomialFrame(group, ref.support, budget, omit, symbolic);
+    function fold(group, budget, skipEstimate = false) {
+      const frame = polynomialFrame(group, ref.support, budget, omit, symbolic, skipEstimate);
       frames.push(frame);
       polynomial += frame.rotations;
       fixed += frame.fixed;
@@ -6922,16 +7176,7 @@ function createWidV7(kernelFactory) {
       for (const d of frame.dirs) freeDirs.push(d);
     }
     let required = 0, weighted = 0, joint = 0, jointWidth = 0, bakedRotations = 0, order;
-    // Heisenberg baking: push each generator through all earlier
-    // rotations (pushedGenerator) and evaluate the pushed product at
-    // the boundary, instead of allocating a 2^k branch-sign table.
-    // A commuting step keeps one Pauli string; an anticommuting step
-    // with cos(theta)=0 (Clifford angle) also keeps exactly one. The
-    // general case is merged by Pauli string and abandoned (null)
-    // once the work cap is exceeded, so the surviving terms are the
-    // irreducible rank of the block, never a full history table.
     function tryBaked(group) {
-      if (group.ops.length > 600) return null;
       try {
         const frame = pauliFrame(group.ops, symbolic);
         if (frame.pairs > 24*group.ops.length) return null;
@@ -6953,12 +7198,12 @@ function createWidV7(kernelFactory) {
       if (!group.ops.length) continue;
       if (tableFree) {
         const budget = policy === "pfaffian" ?
-          BigInt(Math.min(1048576, Math.max(131072, 8 * pending.length * group.ops.length))) :
+          BigInt(Math.max(131072, 8 * pending.length * group.ops.length)) :
           (automatic && !requireFull ?
             4n*BigInt(Math.max(16,pending.length))*BigInt(Math.max(16,group.ops.length)) : null);
         const before = {omitted, distance, polynomial, fixed, core, depth, liveRank, work, translated,
           freeDirs:freeDirs.length, frames:frames.length};
-        fold(group, budget);
+        fold(group, budget, policy === "pfaffian");
         if (omitted > before.omitted) {
           // Folding fit the budget only by omitting rotations. Keep
           // them all instead: first the single-scalar ratio frames
@@ -7499,73 +7744,127 @@ function createWidV7(kernelFactory) {
 
   // Un-restored dynamic 1D periodic-ring router: keeps logical wires at their live physical ring sites
   // across all cycles without end-of-block `restore()` SWAP bursts or `_layers` fallback.
+  // Uses flat Int32Array wire queues and compact typed-array streams so routing scales to thousands of qubits with zero skips.
   function routeRingDynamic(n, gates) {
     if (n <= 2) {
       const id = Array.from({length: n}, (_, i) => i);
       return {routedGates: gates, at: id, site: id};
     }
-    const period = 2 + (n % 2);
-    const at = Array.from({length: n}, (_, i) => i), site = at.slice();
-    const priority = Array(n).fill(Infinity), routedGates = [];
-    let depth = 0;
-    function exchange(a, b) {
-      routedGates.push(["swap", [a, b], null]);
-      const x = at[a], y = at[b];
-      site[x] = b; site[y] = a;
-      at[a] = y; at[b] = x;
-    }
     const block = [..._decompose(gates)].filter(([op]) => op !== "barrier" && op !== "id");
-    if (!block.length) return {routedGates, at, site};
-    const queues = new Map(), ready = new Set();
-    const consider = i => {
-      if (i !== undefined && block[i][1].every(q => queues.get(q).at(-1) === i)) ready.add(i);
-    };
-    for (let i = block.length - 1; i >= 0; --i) {
-      for (const q of block[i][1]) {
-        if (!queues.has(q)) queues.set(q, []);
-        queues.get(q).push(i);
+    const at = Array.from({length: n}, (_, i) => i), site = at.slice();
+    if (!block.length) return {routedGates: [], at, site};
+
+    const m = block.length, period = 2 + (n & 1);
+    const priority = new Int32Array(n).fill(0x7fffffff);
+    const deg = new Int32Array(n);
+    for (let i = 0; i < m; ++i) for (const q of block[i][1]) ++deg[q];
+    const qOff = new Int32Array(n + 1);
+    for (let q = 0; q < n; ++q) qOff[q + 1] = qOff[q] + deg[q];
+    const qBuf = new Int32Array(qOff[n]), qPos = Int32Array.from(qOff.subarray(0, n));
+    for (let i = 0; i < m; ++i) for (const q of block[i][1]) qBuf[qPos[q]++] = i;
+    const qHead = Int32Array.from(qOff.subarray(0, n));
+
+    const inReady = new Uint8Array(m), ready = new Int32Array(n);
+    let readyLen = 0;
+    function consider(i) {
+      if (i < 0 || inReady[i]) return;
+      const qs = block[i][1];
+      if (qs.length === 1) {
+        if (qBuf[qHead[qs[0]]] === i) { inReady[i] = 1; ready[readyLen++] = i; }
+      } else if (qBuf[qHead[qs[0]]] === i && qBuf[qHead[qs[1]]] === i) {
+        inReady[i] = 1; ready[readyLen++] = i;
       }
     }
-    for (const queue of queues.values()) consider(queue.at(-1));
-    while (ready.size) {
-      const slot = depth % period, moves = [], done = [];
-      for (const i of ready) {
-        const [name, qs, angle] = block[i];
+    for (let q = 0; q < n; ++q) if (qHead[q] < qOff[q + 1]) consider(qBuf[qHead[q]]);
+
+    let cap = Math.max(64, m * 4), rLen = 0;
+    let rOp = new Int32Array(cap), rS0 = new Int32Array(cap), rS1 = new Int32Array(cap);
+    function pushRouted(opIdx, s0, s1) {
+      if (rLen === cap) {
+        cap *= 2;
+        const no = new Int32Array(cap), n0 = new Int32Array(cap), n1 = new Int32Array(cap);
+        no.set(rOp); n0.set(rS0); n1.set(rS1);
+        rOp = no; rS0 = n0; rS1 = n1;
+      }
+      rOp[rLen] = opIdx; rS0[rLen] = s0; rS1[rLen] = s1; ++rLen;
+    }
+
+    const moveA = new Int32Array(2 * n), moveB = new Int32Array(2 * n);
+    const doneRi = new Int32Array(n), doneGate = new Int32Array(n);
+    let depth = 0;
+    while (readyLen > 0) {
+      const slot = depth % period;
+      let moveLen = 0, doneLen = 0;
+      for (let ri = 0; ri < readyLen; ++ri) {
+        const i = ready[ri], qs = block[i][1];
         if (qs.length === 1) {
-          routedGates.push([name, [site[qs[0]]], angle]);
-          done.push(i);
+          pushRouted(i, site[qs[0]], -1);
+          doneRi[doneLen] = ri; doneGate[doneLen++] = i;
           continue;
         }
-        const a = site[qs[0]], b = site[qs[1]];
+        const q0 = qs[0], q1 = qs[1], a = site[q0], b = site[q1];
         const distance = mod(b - a, n);
         if (distance <= 1 || distance === n - 1) {
-          for (const q of qs) priority[q] = -1;
+          priority[q0] = -1; priority[q1] = -1;
           if (edgeSlot(n, a, b) === slot) {
-            routedGates.push([name, [a, b], angle]);
-            done.push(i);
+            pushRouted(i, a, b);
+            doneRi[doneLen] = ri; doneGate[doneLen++] = i;
           }
         } else {
           const step = distance * 2 <= n ? 1 : -1;
           const x = mod(a + step, n), y = mod(b - step, n);
-          priority[qs[0]] = priority[qs[1]] = i;
-          if (edgeSlot(n, a, x) === slot) moves.push([a, x]);
-          if (edgeSlot(n, b, y) === slot) moves.push([b, y]);
+          priority[q0] = i; priority[q1] = i;
+          if (edgeSlot(n, a, x) === slot) { moveA[moveLen] = a; moveB[moveLen++] = x; }
+          if (edgeSlot(n, b, y) === slot) { moveA[moveLen] = b; moveB[moveLen++] = y; }
         }
       }
-      const winners = moves.filter(([a, b]) => priority[at[a]] < priority[at[b]]);
-      for (const [a, b] of winners) exchange(a, b);
-      for (const i of ready) for (const q of block[i][1]) priority[q] = Infinity;
-      for (const i of done) {
-        ready.delete(i);
+      let winLen = 0;
+      for (let mi = 0; mi < moveLen; ++mi) {
+        const a = moveA[mi], b = moveB[mi];
+        if (priority[at[a]] < priority[at[b]]) { moveA[winLen] = a; moveB[winLen++] = b; }
+      }
+      for (let wi = 0; wi < winLen; ++wi) {
+        const a = moveA[wi], b = moveB[wi];
+        pushRouted(-1, a, b);
+        const x = at[a], y = at[b];
+        site[x] = b; site[y] = a; at[a] = y; at[b] = x;
+      }
+      for (let ri = 0; ri < readyLen; ++ri) {
+        const qs = block[ready[ri]][1];
+        priority[qs[0]] = 0x7fffffff;
+        if (qs.length === 2) priority[qs[1]] = 0x7fffffff;
+      }
+      for (let di = doneLen - 1; di >= 0; --di) {
+        ready[doneRi[di]] = ready[--readyLen];
+      }
+      for (let di = 0; di < doneLen; ++di) {
+        const i = doneGate[di];
         for (const q of block[i][1]) {
-          const queue = queues.get(q);
-          queue.pop();
-          consider(queue.at(-1));
+          const h = ++qHead[q];
+          if (h < qOff[q + 1]) consider(qBuf[h]);
         }
       }
       ++depth;
     }
-    return {routedGates, at, site};
+
+    const stream = {block, rOp: rOp.subarray(0, rLen), rS0: rS0.subarray(0, rLen), rS1: rS1.subarray(0, rLen), length: rLen};
+    return {
+      stream,
+      at,
+      site,
+      get routedGates() {
+        const out = new Array(rLen);
+        for (let k = 0; k < rLen; ++k) {
+          const idx = rOp[k];
+          if (idx < 0) out[k] = ["swap", [rS0[k], rS1[k]], null];
+          else {
+            const [name, , angle] = block[idx];
+            out[k] = rS1[k] < 0 ? [name, [rS0[k]], angle] : [name, [rS0[k], rS1[k]], angle];
+          }
+        }
+        return out;
+      },
+    };
   }
 
   // Exact wire-DAG peephole fusion for CX(a,b) * Rz_b(theta) * CX(a,b) === Rzz(theta)(a,b),
@@ -7624,7 +7923,8 @@ function createWidV7(kernelFactory) {
     const nzU = new Int32Array(M), nzV = new Int32Array(M);
     const uRe = new Float64Array(N), uIm = new Float64Array(N);
     const vRe = new Float64Array(N), vIm = new Float64Array(N);
-    const nz1 = new Int32Array(N), nzMag = new Float64Array(N), outerIdx = new Int32Array(N);
+    const nz1 = new Int32Array(N);
+    const ringSlot = Int32Array.from({length: n}, (_, i) => i);
     const ufParent = Int32Array.from({length: n}, (_, i) => i);
     const bfsVis = new Uint8Array(n), bfsQueue = new Int32Array(n);
 
@@ -7647,42 +7947,13 @@ function createWidV7(kernelFactory) {
         alphaRe *= sc; alphaIm *= sc; alphaExp += sh;
       }
     }
-    function prefParity(m) {
-      let p = 0;
-      for (let j = 0; j < m; ++j) p ^= r[j];
-      return p;
-    }
 
-    // Exact O(N) bosonic-pair permutation for SWAP(q0, q1):
-    // Since every physical qubit pair (2q, 2q+1) has even fermion occupation in the bosonic subspace,
-    // exchanging two pairs (2a, 2a+1) <-> (2b, 2b+1) has fermionic sign (-1)^(2*2) = +1!
-    function applyPairSwap(q0, q1) {
-      if (q0 === q1) return;
-      for (let off = 0; off < 2; ++off) {
-        const u = 2 * q0 + off, v = 2 * q1 + off;
-        const ru = r[u]; r[u] = r[v]; r[v] = ru;
-        const uN = u * N, vN = v * N;
-        for (let k = 0; k < N; ++k) {
-          if (k === u || k === v) continue;
-          const tr = Tre[uN + k], vr = Tre[vN + k];
-          const ti = Tim[uN + k], vi = Tim[vN + k];
-          if (!tr && !ti && !vr && !vi) continue;
-          Tre[uN + k] = vr; Tre[vN + k] = tr;
-          Tim[uN + k] = vi; Tim[vN + k] = ti;
-          Tre[k * N + u] = -vr; Tim[k * N + u] = -vi;
-          Tre[k * N + v] = -tr; Tim[k * N + v] = -ti;
-        }
-        Tre[uN + v] = -Tre[uN + v];
-        Tim[uN + v] = -Tim[uN + v];
-        Tre[vN + u] = -Tre[uN + v];
-        Tim[vN + u] = -Tim[uN + v];
-      }
-      // Keep Union-Find labels swapped with the physical ring wires:
-      let r0 = ufFind(q0), r1 = ufFind(q1);
-      if (r0 !== r1) {
-        // Union-Find is conservative (upper bound on connectivity); keeping components merged or swapping is safe:
-        ufUnion(q0, q1);
-      }
+    // Exact O(1) bosonic-pair ring-site permutation for SWAP(p0, p1):
+    // Exchanging two even-fermion bosonic pairs (2s0, 2s0+1) <-> (2s1, 2s1+1) has exact fermionic sign (-1)^(2*2) = +1.
+    function applyPairSwap(p0, p1) {
+      const tmp = ringSlot[p0];
+      ringSlot[p0] = ringSlot[p1];
+      ringSlot[p1] = tmp;
     }
 
     // Symmetric O(N) 1-qubit diagonal gate diag(d0, d1) on bosonic pair (2q, 2q+1), preserving all cross-chords:
@@ -7727,12 +7998,13 @@ function createWidV7(kernelFactory) {
     // In-Place Temporary (N+4) -> N Gaussian Split-and-Merge Schur Update for 2-qubit diagonal gates:
     // Exact O(N) closed-form update on tree bonds (phi = 0) and sparse O(|nzU|*|nzV|) 4-column Schur update
     // on loop-closing bonds (phi = pi/2), avoiding any (N+4)x(N+4) matrix copy or fill:
-    function applyDiag2(q0, q1, d00, d01, d10, d11) {
-      let qLo = q0, qHi = q1, diag = [d00, d01, d10, d11];
-      if (qLo > qHi) {
-        qLo = q1; qHi = q0;
+    function applyDiag2(p0, p1, d00, d01, d10, d11) {
+      let pLo = p0, pHi = p1, diag = [d00, d01, d10, d11];
+      if (pLo > pHi) {
+        pLo = p1; pHi = p0;
         diag = [d00, d10, d01, d11];
       }
+      const qLo = ringSlot[pLo], qHi = ringSlot[pHi];
       const a0 = 2 * qLo, a1 = a0 + 1, b0 = 2 * qHi, b1 = b0 + 1;
       const a0N = a0 * N, a1N = a1 * N, b0N = b0 * N, b1N = b1 * N;
       const za = r[a0], zb = r[b0];
@@ -7800,9 +8072,9 @@ function createWidV7(kernelFactory) {
       const na = mgMulC([alphaRe, alphaIm], dStay);
       alphaRe = na[0]; alphaIm = na[1]; normAlpha();
 
-      // Fast Union-Find + O(1) direct-chord check before FIFO BFS loop detection:
+      // Fast Union-Find + O(1) direct-chord check before FIFO BFS loop detection (uncapped for ALL qubit counts):
       let isLoop = false;
-      if (n <= 128 && ufFind(qLo) === ufFind(qHi)) {
+      if (ufFind(qLo) === ufFind(qHi)) {
         if (xNorm > 1e-11) {
           isLoop = true;
         } else {
@@ -7832,27 +8104,20 @@ function createWidV7(kernelFactory) {
       ufUnion(qLo, qHi);
 
       if (!isLoop) {
-        // Single-pass O(N) closed-form tree Schur split-and-merge (phi = 0):
+        // Single-pass O(N) closed-form tree Schur split-and-merge (phi = 0, zero chord pruning):
         const mAr = mA[0], mAi = mA[1], mBr = mB[0], mBi = mB[1], lr = lam[0], li = lam[1];
-        const prune2 = n > 128 ? 1e-22 : 0;
         for (let q = 0; q < N; ++q) {
           if (q === a1 || q === b0) continue;
           const ar = Tre[a1N + q], ai = Tim[a1N + q], br = Tre[b0N + q], bi = Tim[b0N + q];
           if (!ar && !ai && !br && !bi) continue;
-          let nar = (mAr * ar - mAi * ai) + (lr * br - li * bi);
-          let nai = (mAr * ai + mAi * ar) + (lr * bi + li * br);
-          let nbr = (lr * ar - li * ai) + (mBr * br - mBi * bi);
-          let nbi = (lr * ai + li * ar) + (mBr * bi + mBi * br);
-          if (prune2 && nar * nar + nai * nai < prune2) { nar = 0; nai = 0; }
-          if (prune2 && nbr * nbr + nbi * nbi < prune2) { nbr = 0; nbi = 0; }
-          if (nar !== ar || nai !== ai) {
-            Tre[a1N + q] = nar; Tim[a1N + q] = nai;
-            Tre[q * N + a1] = -nar; Tim[q * N + a1] = -nai;
-          }
-          if (nbr !== br || nbi !== bi) {
-            Tre[b0N + q] = nbr; Tim[b0N + q] = nbi;
-            Tre[q * N + b0] = -nbr; Tim[q * N + b0] = -nbi;
-          }
+          const nar = (mAr * ar - mAi * ai) + (lr * br - li * bi);
+          const nai = (mAr * ai + mAi * ar) + (lr * bi + li * br);
+          const nbr = (lr * ar - li * ai) + (mBr * br - mBi * bi);
+          const nbi = (lr * ai + li * ar) + (mBr * bi + mBi * br);
+          Tre[a1N + q] = nar; Tim[a1N + q] = nai;
+          Tre[q * N + a1] = -nar; Tim[q * N + a1] = -nai;
+          Tre[b0N + q] = nbr; Tim[b0N + q] = nbi;
+          Tre[q * N + b0] = -nbr; Tim[q * N + b0] = -nbi;
         }
         const eff = mgSubC(mgMulC(mA, mB), mgMulC(lam, lam));
         const x10r = Tre[a1N + b0], x10i = Tim[a1N + b0];
@@ -7946,14 +8211,13 @@ function createWidV7(kernelFactory) {
       const g0 = mgAddC(e00, mgMulC(e01, tau)), g1 = mgAddC(e10, mgMulC(e11, tau));
       const mag0 = Math.hypot(g0[0], g0[1]), mag1 = Math.hypot(g1[0], g1[1]);
 
-      let k = 0, maxM2 = 0;
+      let k = 0;
       for (let i = 0; i < N; ++i) {
         if (i === a || i === b) continue;
         const ur = Tre[aN + i], ui = Tim[aN + i], vr = Tre[bN + i], vi = Tim[bN + i];
         if (!ur && !ui && !vr && !vi) continue;
         uRe[i] = ur; uIm[i] = ui; vRe[i] = vr; vIm[i] = vi;
-        const m2 = ur * ur + ui * ui + vr * vr + vi * vi;
-        nz1[k] = i; nzMag[k] = m2; if (m2 > maxM2) maxM2 = m2; ++k;
+        nz1[k++] = i;
       }
 
       const branch0 = mag0 >= mag1;
@@ -7961,32 +8225,20 @@ function createWidV7(kernelFactory) {
       const g = branch0 ? g0 : g1;
       const gd = g[0] * g[0] + g[1] * g[1];
       const invGr = g[0] / gd, invGi = -g[1] / gd;
-      const pab = branch0 ? 1 : ((prefParity(a) ^ prefParity(b)) ? -1 : 1);
+      const pab = branch0 ? 1 : (r[a] ? -1 : 1);
       const na = mgMulC([alphaRe, alphaIm], [g[0] * pab, g[1] * pab]);
       alphaRe = na[0]; alphaIm = na[1]; normAlpha();
       const newTau = branch0 ? mgMulC(g1, [invGr, invGi]) : cm(mgMulC(g0, [invGr, invGi]), -1);
       const cNum = branch0 ? e01 : e11;
       const cr = cNum[0] * invGr - cNum[1] * invGi, ci = cNum[0] * invGi + cNum[1] * invGr;
 
-      let kOuter = k;
-      if (n > 128 && k > 48) {
-        let cut = maxM2 * 0.02, cnt = 0;
-        for (let idx = 0; idx < k && cnt < 48; ++idx) if (nzMag[idx] >= cut) outerIdx[cnt++] = nz1[idx];
-        if (cnt < 20) {
-          cut = maxM2 * 1e-3; cnt = 0;
-          for (let idx = 0; idx < k && cnt < 48; ++idx) if (nzMag[idx] >= cut) outerIdx[cnt++] = nz1[idx];
-        }
-        kOuter = cnt;
-      } else {
-        for (let idx = 0; idx < k; ++idx) outerIdx[idx] = nz1[idx];
-      }
-
+      // Full untruncated outer product over all k active modes (zero truncation, zero chord pruning):
       if (cr || ci) {
-        for (let ia = 0; ia < kOuter; ++ia) {
-          const i = outerIdx[ia], iN = i * N;
+        for (let ia = 0; ia < k; ++ia) {
+          const i = nz1[ia], iN = i * N;
           const uir = uRe[i], uii = uIm[i], vir = vRe[i], vii = vIm[i];
-          for (let ib = ia + 1; ib < kOuter; ++ib) {
-            const j = outerIdx[ib];
+          for (let ib = ia + 1; ib < k; ++ib) {
+            const j = nz1[ib];
             const ujr = uRe[j], uji = uIm[j], vjr = vRe[j], vji = vIm[j];
             const sr = (uir * vjr - uii * vji) - (vir * ujr - vii * uji);
             const si = (uir * vji + uii * vjr) - (vir * uji + vii * ujr);
@@ -7999,7 +8251,6 @@ function createWidV7(kernelFactory) {
 
       const o00r = o00[0], o00i = o00[1], o01r = o01[0], o01i = o01[1];
       const o10r = o10[0], o10i = o10[1], o11r = o11[0], o11i = o11[1];
-      const prune2 = n > 128 ? 1e-22 : 0;
       for (let idx = 0; idx < k; ++idx) {
         const i = nz1[idx];
         const ur = uRe[i], ui = uIm[i], vr = vRe[i], vi = vIm[i];
@@ -8015,8 +8266,6 @@ function createWidV7(kernelFactory) {
           nur = t1r * invGr - t1i * invGi; nui = t1r * invGi + t1i * invGr;
           nvr = -(t0r * invGr - t0i * invGi); nvi = -(t0r * invGi + t0i * invGr);
         }
-        if (prune2 && nur * nur + nui * nui < prune2) { nur = 0; nui = 0; }
-        if (prune2 && nvr * nvr + nvi * nvi < prune2) { nvr = 0; nvi = 0; }
         Tre[aN + i] = nur; Tim[aN + i] = nui; Tre[i * N + a] = -nur; Tim[i * N + a] = -nui;
         Tre[bN + i] = nvr; Tim[bN + i] = nvi; Tre[i * N + b] = -nvr; Tim[i * N + b] = -nvi;
       }
@@ -8030,26 +8279,24 @@ function createWidV7(kernelFactory) {
     const H2 = mgGate1("h", 0), S2 = mgGate1("s", 0), SDG2 = mgGate1("sdg", 0);
     const U1 = Array.from({length: n}, () => I2);
     const angles = new Map();
-    const flush1 = q => {
-      const M = U1[q];
-      if (M !== I2) { U1[q] = I2; applyUnitary1(q, M); }
+    const flush1 = p => {
+      const M = U1[p];
+      if (M !== I2) { U1[p] = I2; applyUnitary1(ringSlot[p], M); }
     };
 
     let gateSteps = 0;
-    for (const [op, qs, angle] of _decompose(routedGates)) {
-      if (op === "barrier" || op === "id") continue;
+    function stepGate(op, a, b, angle) {
+      if (op === "barrier" || op === "id") return;
       ++gateSteps;
       let t = 0;
       if (angle !== null) {
         if (!angles.has(angle)) angles.set(angle, signalAngle(angle));
         t = angles.get(angle);
       }
-      if (qs.length === 1) {
-        const q = qs[0];
-        U1[q] = mgMul2(mgGate1(op, t), U1[q]);
-        continue;
+      if (b < 0) {
+        U1[a] = mgMul2(mgGate1(op, t), U1[a]);
+        return;
       }
-      const [a, b] = qs;
       if (op === "swap") {
         const tmp = U1[a]; U1[a] = U1[b]; U1[b] = tmp;
         applyPairSwap(a, b);
@@ -8080,23 +8327,37 @@ function createWidV7(kernelFactory) {
         applyDiag2(a, b, [1, 0], [1, 0], [c, -s], [c, s]);
       }
     }
-    for (let q = 0; q < n; ++q) flush1(q);
+
+    if (routedGates && !Array.isArray(routedGates) && routedGates.rOp) {
+      const {block, rOp, rS0, rS1, length} = routedGates;
+      for (let k = 0; k < length; ++k) {
+        const idx = rOp[k];
+        if (idx < 0) stepGate("swap", rS0[k], rS1[k], null);
+        else {
+          const [op, , angle] = block[idx];
+          stepGate(op, rS0[k], rS1[k], angle);
+        }
+      }
+    } else {
+      for (const [op, qs, angle] of _decompose(routedGates)) {
+        stepGate(op, qs[0], qs.length > 1 ? qs[1] : -1, angle);
+      }
+    }
+    for (let p = 0; p < n; ++p) flush1(p);
 
     function rawPfaffianScalar(address) {
       if (!alphaRe && !alphaIm) return czero;
       const diff = [];
+      let jwFlip = 0, pref = 0;
       for (let p = 0; p < n; ++p) {
-        const q = at ? at[p] : p;
+        const q = at ? at[p] : p, s = ringSlot[p];
         const xq = Number((address >> BigInt(q)) & 1n);
-        if (xq !== r[2 * p]) diff.push(2 * p);
-        if (xq !== r[2 * p + 1]) diff.push(2 * p + 1);
+        if (xq !== r[2 * s]) { diff.push(2 * s); jwFlip ^= pref; }
+        pref ^= r[2 * s];
+        if (xq !== r[2 * s + 1]) { diff.push(2 * s + 1); jwFlip ^= pref; }
+        pref ^= r[2 * s + 1];
       }
       if (diff.length & 1) return czero;
-      let jwFlip = 0, pref = 0, ptr = 0;
-      for (let m = 0; m < N && ptr < diff.length; ++m) {
-        if (m === diff[ptr]) { jwFlip ^= pref; ++ptr; }
-        pref ^= r[m];
-      }
       const K = diff.length;
       const subRe = new Float64Array(K * K), subIm = new Float64Array(K * K);
       for (let i = 0; i < K; ++i) {
@@ -8199,8 +8460,8 @@ function createWidV7(kernelFactory) {
         let refWord = 0n;
         const rowE = new Float64Array(n);
         for (let q = 0; q < n; ++q) {
-          const p = site ? site[q] : q;
-          const m = 2 * p + 1, mN = m * N;
+          const p = site ? site[q] : q, s = ringSlot[p];
+          const m = 2 * s + 1, mN = m * N;
           if (r[m]) refWord |= bit(q);
           let e = 0;
           for (let j = 0; j < N; ++j) {
@@ -8231,17 +8492,17 @@ function createWidV7(kernelFactory) {
         let fixedJw = 0;
         for (let p = 0; p < n; ++p) {
           if (isVarP[p]) continue;
-          const q = at ? at[p] : p;
+          const q = at ? at[p] : p, s = ringSlot[p];
           const xq = Number((baseWord >> BigInt(q)) & 1n);
-          if (xq !== r[2 * p]) {
-            modes.push(2 * p, 2 * p + 1);
-            fixedJw ^= r[2 * p];
+          if (xq !== r[2 * s]) {
+            modes.push(2 * s, 2 * s + 1);
+            fixedJw ^= r[2 * s];
           }
         }
         const KF = modes.length;
         for (let b = 0; b < NV; ++b) {
-          const p = varP[b];
-          modes.push(2 * p, 2 * p + 1);
+          const s = ringSlot[varP[b]];
+          modes.push(2 * s, 2 * s + 1);
         }
         const KT = modes.length, KV = 2 * NV;
         const Mr = new Float64Array(KT * KT), Mi = new Float64Array(KT * KT);
@@ -8276,13 +8537,13 @@ function createWidV7(kernelFactory) {
             if (entry !== undefined) return entry;
             let ks = 0, jw = fixedJw, word = fixedWord;
             for (let b = 0; b < NV; ++b) {
-              const p = varP[b], q = at ? at[p] : p;
+              const p = varP[b], q = at ? at[p] : p, s = ringSlot[p];
               const bv = (mask >>> b) & 1;
               if (bv) word |= bit(q);
-              if (bv !== r[2 * p]) {
+              if (bv !== r[2 * s]) {
                 subModes[ks++] = 2 * b;
                 subModes[ks++] = 2 * b + 1;
-                jw ^= r[2 * p];
+                jw ^= r[2 * s];
               }
             }
             const subR = new Float64Array(ks * ks), subI = new Float64Array(ks * ks);
@@ -8390,7 +8651,7 @@ function createWidV7(kernelFactory) {
       let refWord = 0n, modalWord = 0n;
       for (let q = 0; q < n; ++q) {
         const p = site ? site[q] : q;
-        const m = 2 * p + 1;
+        const m = 2 * ringSlot[p] + 1;
         if (r[m]) refWord |= bit(q);
         const kDiag = augRe[m * W2 + (N + m)]; // <b_m b_m†> = P(unexcited from r[m])
         pOne[q] = r[m] ? kDiag : (1 - kDiag);
@@ -8461,69 +8722,44 @@ function createWidV7(kernelFactory) {
     const exactRing = pfaffianRingProgram({n, gates, start}, "auto");
     if (exactRing) return exactRing;
 
-    // 2. Check un-inflated logical gates with polynomial folding and up to `cutwidthBits`
-    //    RCM-routed joint-phase / FWHT cutwidth so circuits within the user's bit budget close 100% EXACTLY (omitted === 0).
-    //    Skip costly multi-thousand-qubit BigInt tableau probing when active non-Clifford width vastly exceeds cutwidthBits:
-    let skipTier2 = false;
-    if (n > 256 && cutwidthBits < 64) {
-      const rotWires = new Uint8Array(n), mixWires = new Uint8Array(n);
-      let rotCount = 0;
-      for (const [op, qs] of gates) {
-        if (op === "h" || op === "rx" || op === "ry" || op === "sx" || op === "sxdg") mixWires[qs[0]] = 1;
-        if (op === "t" || op === "tdg" || op === "rx" || op === "ry" || op === "rz" || op === "p" || op === "u1" ||
-            op === "rzz" || op === "cp" || op === "cu1" || op === "crz") {
-          ++rotCount;
-          for (const q of qs) rotWires[q] = 1;
+    // 2. Always check un-inflated logical gates with polynomial folding and up to `cutwidthBits`
+    //    RCM-routed joint-phase / FWHT cutwidth (NEVER skipped at any qubit count), sharing the
+    //    packed Uint32Array stabilizer front-end across policies:
+    const frontEnd = extractSignalFrontEnd({n, gates, start});
+    const policies = cutwidthBits > 0 ? ["pfaffian", cutwidthBits] : ["pfaffian"];
+    for (const policy of policies) {
+      try {
+        const exactSig = prepareSignals({n, gates, start}, policy, false, frontEnd);
+        if (exactSig.summary.omitted === 0) {
+          const prog = signalProgram({n, gates, start, poly: circuit.poly}, policy, false, undefined, exactSig);
+          const phaseInfo = Object.freeze({
+            ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
+          });
+          const summary = Object.freeze({
+            ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
+          });
+          const highJoint = exactSig.jointWidth >= 15;
+          const findCandidates = (k, lookup = prog.value) => {
+            if (!highJoint) return prog.candidates(k, lookup);
+            if (exactSig.jointWidth >= 20) {
+              return signalProgram({n, gates, start}, 14, false).candidates(k);
+            }
+            const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
+            const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
+            return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
+          };
+          return {summary, value: prog.value, candidates: findCandidates};
         }
-      }
-      let activeMixRot = 0;
-      for (let q = 0; q < n; ++q) if (rotWires[q] && mixWires[q]) ++activeMixRot;
-      if (rotCount > 1024 && activeMixRot > Math.max(128, 4 * cutwidthBits)) skipTier2 = true;
+      } catch { /* Exceeded bit budget -> try next tier */ }
     }
 
-    if (!skipTier2) {
-      const policies = cutwidthBits > 0 ? ["pfaffian", cutwidthBits] : ["pfaffian"];
-      for (const policy of policies) {
-        try {
-          const exactSig = prepareSignals({n, gates, start}, policy, false);
-          if (exactSig.summary.omitted === 0) {
-            const prog = signalProgram({n, gates, start, poly: circuit.poly}, policy, false, undefined, exactSig);
-            const phaseInfo = Object.freeze({
-              ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
-            });
-            const summary = Object.freeze({
-              ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
-            });
-            const highJoint = exactSig.jointWidth >= 15;
-            const findCandidates = (k, lookup = prog.value) => {
-              if (!highJoint) return prog.candidates(k, lookup);
-              if (exactSig.jointWidth >= 20) {
-                return signalProgram({n, gates, start}, 14, false).candidates(k);
-              }
-              const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
-              const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
-              return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
-            };
-            return {summary, value: prog.value, candidates: findCandidates};
-          }
-        } catch { /* Exceeded bit budget -> try next tier */ }
-      }
-    }
-
-    // 3. Un-restored dynamic 1D ring routing (`routeRingDynamic`) + 2n-mode Bosonic-Pair Schur-Pfaffian:
-    //    For n > 256, bosonic-pair exchange has exact sign (-1)^(2*2) = +1 so logical pairs contract directly without SWAP bursts.
-    if (n > 256) {
-      const bp = bosonicPairPfaffianProgram(n, gates, start, null, null);
-      return {
-        summary: Object.freeze({...bp.summary, cutwidthBits}),
-        value: bp.value,
-        candidates: bp.candidates,
-      };
-    }
+    // 3. Always run un-restored dynamic 1D periodic-ring routing (`routeRingDynamic`) + 2n-mode Bosonic-Pair Schur-Pfaffian:
     const dyn = routeRingDynamic(n, gates);
-    const exactRoutedRing = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "auto");
-    if (exactRoutedRing && dyn.at.every((q, p) => q === p)) return exactRoutedRing;
-    const bp = bosonicPairPfaffianProgram(n, dyn.routedGates, start, dyn.at, dyn.site);
+    if (dyn.at.every((q, p) => q === p)) {
+      const exactRoutedRing = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "auto");
+      if (exactRoutedRing) return exactRoutedRing;
+    }
+    const bp = bosonicPairPfaffianProgram(n, dyn.stream || dyn.routedGates, start, dyn.at, dyn.site);
     return {
       summary: Object.freeze({...bp.summary, cutwidthBits}),
       value: bp.value,
