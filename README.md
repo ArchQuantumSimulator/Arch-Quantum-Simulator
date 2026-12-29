@@ -6,6 +6,8 @@ license: apache-2.0
 
 https://archquantumsimulator.github.io/Arch-Quantum-Simulator/
 
+Arch evaluates the entire $2^n$ state space at once with zero tree/branching, zero MPS, zero tensor contraction, and zero pruning.
+
 Arch is an offline-capable OpenQASM 2.0 / 3.0 quantum circuit compiler, 1D periodic-ring router, symbolic Walsh–Hadamard polynomial inspector, and direct complex-amplitude Oracle that runs inside a single standalone browser file (**[Arch.html](Arch.html)**), as a static web app (**[index.html](index.html)**), or from Node.js (**[oracle.cjs](oracle.cjs)** / **[widv7.js](widv7.js)**) with zero external npm packages.
 
 **Start here** · [Highlights](#highlights) · [Quick start](#quick-start) · [Signed Bell pair](#signed-bell-pair) · [Controls & modes](#oracle-controls--modes) · [Included circuits & benchmarks](#included-circuits--benchmarks) · [Mathematical architecture](#how-arch-computes-an-amplitude) · [OpenQASM support](#openqasm-support) · [Command line & Node.js API](#command-line) · [Building & testing](#building-and-testing) · [License](#license)
