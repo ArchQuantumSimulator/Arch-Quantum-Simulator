@@ -8121,9 +8121,11 @@ function createWidV7(kernelFactory) {
 
     const {
       compiled, hasInteracting,
+      initAt = null, finalAt = null,
       initFlipMask = 0n, initPhase0 = null, initPhase1 = null,
       termFlipMask, termPhase0, termPhase1,
     } = plan;
+    at = finalAt ? (at ? finalAt.map(w => at[w]) : finalAt) : at;
     let alphaRe = 1, alphaIm = 0, alphaExp = 0;
     function normAlpha() {
       const mag = Math.max(Math.abs(alphaRe), Math.abs(alphaIm));
@@ -8145,7 +8147,10 @@ function createWidV7(kernelFactory) {
     const effStart = start ^ initFlipMask;
     const r = new Uint8Array(n);
     let totalOnes = 0;
-    for (let q = 0; q < n; ++q) if ((effStart >> BigInt(q)) & 1n) { r[q] = 1; ++totalOnes; }
+    for (let p = 0; p < n; ++p) {
+      const lq = initAt ? initAt[p] : p;
+      if ((effStart >> BigInt(lq)) & 1n) { r[p] = 1; ++totalOnes; }
+    }
     const parityBit = totalOnes & 1;
     const Tre = new Float64Array(n * n), Tim = new Float64Array(n * n);
 
