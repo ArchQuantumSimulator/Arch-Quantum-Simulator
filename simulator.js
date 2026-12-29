@@ -85,9 +85,13 @@ function archSimulator(post) {
 }
 
 function localSimulator(receive) {
-  const code = [createWidV7.toString(), archSimulator.toString(),
+  const code = [
+    typeof archKernel === "function" ? archKernel.toString() : "",
+    createWidV7.toString(),
+    archSimulator.toString(),
     "const simulate = archSimulator(value => self.postMessage(value));",
-    "self.onmessage = event => simulate(event.data);"].join("\n");
+    "self.onmessage = event => simulate(event.data);",
+  ].join("\n");
   const url = URL.createObjectURL(new Blob([code], {type: "text/javascript"}));
   const worker = new Worker(url, {name: "Arch · Wid V7"});
   let closed = false;

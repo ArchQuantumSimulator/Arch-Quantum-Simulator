@@ -4,9 +4,12 @@
 const fs = require("node:fs");
 const {execFileSync} = require("node:child_process");
 const code = execFileSync("clang++", [
-  "--target=wasm32", "-std=c++17", "-O3", "-fno-exceptions", "-fno-rtti",
+  "--target=wasm32", "-std=c++17", "-O3", "-msimd128", "-fno-exceptions", "-fno-rtti",
   "-ffp-contract=off", "-nostdlib", "-Wl,--no-entry", "-Wl,--export-memory",
-  "-Wl,--export=complex_stage", "-Wl,--export=integer_stage", "-Wl,--strip-all",
+  "-Wl,--export=complex_stage", "-Wl,--export=integer_stage",
+  "-Wl,--export=wy_get_row", "-Wl,--export=wy_set_row",
+  "-Wl,--export=wy_sparse_skew", "-Wl,--export=wy_flush_panel",
+  "-Wl,--export=spinor_pfaffian", "-Wl,--strip-all",
   "kernel.cpp", "-o", "-",
 ], {cwd: __dirname});
 if (!WebAssembly.validate(code)) throw new Error("Invalid Arch WebAssembly kernel");
