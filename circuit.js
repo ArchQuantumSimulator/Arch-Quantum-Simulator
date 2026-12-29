@@ -36,22 +36,30 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     return lo;
   }
 
-  // Store only changes of occupant. Looking up a scrolled wire or a SWAP
-  // tooltip never needs to replay the entire prefix of the circuit.
+  // Store only changes of occupant in flat [layer, wire, ...] pairs per site so
+  // circuits with millions of routing SWAPs never allocate millions of sub-arrays.
   function indexMoves(data) {
-    const history = Array.from({length: data.stats.n}, (_, q) => [[0, q]]);
+    const history = Array.from({length: data.stats.n}, (_, q) => [0, q]);
     for (const [layer, , [a, b], , logical] of data.routed.gates) {
       if (logical !== null) continue;
-      const x = history[a].at(-1)[1], y = history[b].at(-1)[1];
-      history[a].push([layer + 1, y]);
-      history[b].push([layer + 1, x]);
+      const ha = history[a], hb = history[b];
+      const x = ha[ha.length - 1], y = hb[hb.length - 1];
+      ha.push(layer + 1, y);
+      hb.push(layer + 1, x);
     }
     return history;
   }
 
   function occupant(site, layer) {
     const log = visits[site];
-    return log[firstColumn(log, layer + 1) - 1][1];
+    let lo = 0, hi = log.length >>> 1;
+    const target = layer + 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (log[mid * 2] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return log[(lo - 1) * 2 + 1];
   }
 
   function drawOverview({left, start, top, col, row, vw, vh, ox, oy}) {
@@ -67,8 +75,8 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     map.setAttribute("aria-valuenow", first);
     map.setAttribute("aria-valuemax", Math.floor((viewport.scrollWidth - vw + left - start) / col) + 1);
 
-    // Rasterize once per circuit and size. During a scroll only the
-    // highlighted rectangle and layer numbers have to move.
+    // Rasterize once per circuit and size. Use direct ImageData rasterization when
+    // the physical schedule contains tens of thousands or millions of routed gates.
     const w = map.clientWidth, h = map.clientHeight;
     const width = Math.round(w * devicePixelRatio), height = Math.round(h * devicePixelRatio);
     if (canvas.width !== width || canvas.height !== height) {
@@ -76,11 +84,35 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
       canvas.height = height;
       const ctx = canvas.getContext("2d");
       const dx = width / depth, dy = height / n;
-      for (const [layer, , sites, , logical] of gates) {
-        ctx.fillStyle = logical === null ? "#4e7ac2" : "#48dcb4";
-        for (const site of sites) {
-          ctx.fillRect(Math.floor(layer * dx), Math.floor(site * dy),
-            Math.max(1, Math.floor(dx)), Math.max(1, Math.floor(dy)));
+      if (gates.length > 25000 && width > 0 && height > 0) {
+        const img = ctx.createImageData(width, height);
+        const buf = img.data;
+        const bw = Math.max(1, Math.floor(dx)), bh = Math.max(1, Math.floor(dy));
+        for (const [layer, , sites, , logical] of gates) {
+          const r = logical === null ? 0x4e : 0x48;
+          const g = logical === null ? 0x7a : 0xdc;
+          const b = logical === null ? 0xc2 : 0xb4;
+          const px0 = Math.min(width - 1, Math.max(0, Math.floor(layer * dx)));
+          const px1 = Math.min(width, px0 + bw);
+          for (const site of sites) {
+            const py0 = Math.min(height - 1, Math.max(0, Math.floor(site * dy)));
+            const py1 = Math.min(height, py0 + bh);
+            for (let py = py0; py < py1; ++py) {
+              let off = (py * width + px0) * 4;
+              for (let px = px0; px < px1; ++px, off += 4) {
+                buf[off] = r; buf[off + 1] = g; buf[off + 2] = b; buf[off + 3] = 255;
+              }
+            }
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      } else {
+        for (const [layer, , sites, , logical] of gates) {
+          ctx.fillStyle = logical === null ? "#4e7ac2" : "#48dcb4";
+          for (const site of sites) {
+            ctx.fillRect(Math.floor(layer * dx), Math.floor(site * dy),
+              Math.max(1, Math.floor(dx)), Math.max(1, Math.floor(dy)));
+          }
         }
       }
     }

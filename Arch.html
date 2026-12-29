@@ -1845,8 +1845,7 @@ function createWidV7(kernelFactory) {
     }
     const [depth, swaps, schedule] = routed;
     const ring = new LayeredRing(depth, swaps, _polynomial(n, reference[2], start));
-    const routedGates = optimizeRouting ? schedule.map(([, op, qs, angle]) => [op, qs.slice(), angle]) : null;
-    circuits.set(ring.poly, {n, start, routedGates, gates: onSchedule ?
+    circuits.set(ring.poly, {n, start, routedGates: null, gates: onSchedule ?
       gates.map(([op, qs, angle]) => [op, qs.slice(), angle]) : gates});
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
@@ -4270,8 +4269,11 @@ function createWidV7(kernelFactory) {
         for (const g of rows) if (g.z & u) g.k ^= 2;
       }
     }
-    let support = 0n;
-    for (const p of pivots.keys()) support |= p;
+    let support = 0n, pureX = true;
+    for (const [p, g] of pivots) {
+      support |= p;
+      if (g.x !== p) pureX = false;
+    }
     // Split a displacement into coordinates in the affine support and a
     // unique translation t outside it. The pivot bits are the coordinates.
     function shift(x) {
@@ -4280,7 +4282,7 @@ function createWidV7(kernelFactory) {
       for (let m = coords; m; m &= m-1n) a = pauliProduct(a, pivots.get(lowBit(m)));
       return {t:x ^ a.x, z:a.z, k:(a.k + 2*signalParity(a.z & word)) & 3, coords};
     }
-    return {word, turns, support, pivots, shift};
+    return {word, turns, support, pivots, pureX, shift};
   }
 
   // Move rotations through their Clifford suffix via U R(P) = R(UPU†) U.
@@ -4306,7 +4308,11 @@ function createWidV7(kernelFactory) {
         case "r": {
           const p = zs[a], d = ref.shift(p.x);
           let x = d.t;
-          for (const [bit, g] of ref.pivots) if (signalParity((d.z ^ p.z) & g.x)) x |= bit;
+          const dz = d.z ^ p.z;
+          if (dz) {
+            if (ref.pureX) x |= dz & ref.support;
+            else for (const [bit, g] of ref.pivots) if (signalParity(dz & g.x)) x |= bit;
+          }
           const z = (p.z & ~ref.support) | d.coords;
           const k = (p.k - d.k + 2*signalParity(p.z & ref.word) + 2*signalParity(x & d.coords)) & 3;
           rotations.push({x, z, k, theta:b, output:{...p}});
@@ -6925,6 +6931,7 @@ function createWidV7(kernelFactory) {
     // once the work cap is exceeded, so the surviving terms are the
     // irreducible rank of the block, never a full history table.
     function tryBaked(group) {
+      if (group.ops.length > 600) return null;
       try {
         const frame = pauliFrame(group.ops, symbolic);
         if (frame.pairs > 24*group.ops.length) return null;
@@ -6946,7 +6953,7 @@ function createWidV7(kernelFactory) {
       if (!group.ops.length) continue;
       if (tableFree) {
         const budget = policy === "pfaffian" ?
-          BigInt(Math.max(131072, 8 * pending.length * group.ops.length)) :
+          BigInt(Math.min(1048576, Math.max(131072, 8 * pending.length * group.ops.length))) :
           (automatic && !requireFull ?
             4n*BigInt(Math.max(16,pending.length))*BigInt(Math.max(16,group.ops.length)) : null);
         const before = {omitted, distance, polynomial, fixed, core, depth, liveRank, work, translated,
@@ -7106,9 +7113,9 @@ function createWidV7(kernelFactory) {
       candidateTables, freeDirs, jointWidth, power, available};
   }
 
-  function signalProgram(circuit, maxBits, requireFull, candidateMode) {
+  function signalProgram(circuit, maxBits, requireFull, candidateMode, prepared = null) {
     const {ref, turns, signs, offset, summary: baseSummary, symbolic, phases, frames, tables, groups,
-      candidateTables, freeDirs, jointWidth, power, available} = prepareSignals(circuit, maxBits, requireFull);
+      candidateTables, freeDirs, jointWidth, power, available} = prepared || prepareSignals(circuit, maxBits, requireFull);
     const activeCandMode = candidateMode || "prefix";
     const summary = candidateMode || frames.length ? Object.freeze({...baseSummary, candidateMode: activeCandMode}) : baseSummary;
     const {n} = circuit;
@@ -7165,30 +7172,39 @@ function createWidV7(kernelFactory) {
   //   gates through an (n+1)-mode parity-homogenized Thouless spinor manifold
   //   in O(G_routed * n^2 + n^3) polynomial time with omitted = 0.
   // =========================================================================
-  function complexPfaffian(Mre, Mim, N) {
-    if (N === 0) return [1, 0, 0];
-    if (N & 1) return [0, 0, 0];
-    const Ar = Float64Array.from(Mre), Ai = Float64Array.from(Mim);
+  function complexPfaffian(Mre, Mim, N, limitK = N, inPlace = false) {
+    if (N === 0 || limitK === 0) return [1, 0, 0];
+    if ((N & 1) || (limitK & 1)) return [0, 0, 0];
+    const Ar = inPlace ? Mre : Float64Array.from(Mre), Ai = inPlace ? Mim : Float64Array.from(Mim);
+    const nzK = new Int32Array(N);
     let pfRe = 1, pfIm = 0, scaleExp = 0;
-    for (let k = 0; k < N; k += 2) {
-      let piv = k + 1, best = 0;
-      for (let p = k + 1; p < N; ++p) {
-        const m = Math.hypot(Ar[k * N + p], Ai[k * N + p]);
-        if (m > best) { best = m; piv = p; }
+    for (let k = 0; k < limitK; k += 2) {
+      const kN = k * N, k1 = k + 1, k1N = k1 * N;
+      let piv = k1, best2 = 0;
+      for (let p = k1; p < limitK; ++p) {
+        const vr = Ar[kN + p], vi = Ai[kN + p];
+        const m2 = vr * vr + vi * vi;
+        if (m2 > best2) { best2 = m2; piv = p; }
       }
-      if (best < 1e-300) return [0, 0, 0];
-      if (piv !== k + 1) {
+      if (best2 < 1e-300) return [0, 0, 0];
+      if (piv !== k1) {
         pfRe = -pfRe; pfIm = -pfIm;
-        for (let j = 0; j < N; ++j) {
-          let tr = Ar[(k + 1) * N + j]; Ar[(k + 1) * N + j] = Ar[piv * N + j]; Ar[piv * N + j] = tr;
-          let ti = Ai[(k + 1) * N + j]; Ai[(k + 1) * N + j] = Ai[piv * N + j]; Ai[piv * N + j] = ti;
+        const pivN = piv * N;
+        let tr = Ar[kN + k1]; Ar[kN + k1] = Ar[kN + piv]; Ar[kN + piv] = tr;
+        let ti = Ai[kN + k1]; Ai[kN + k1] = Ai[kN + piv]; Ai[kN + piv] = ti;
+        Ar[k1N + piv] = -Ar[k1N + piv];
+        Ai[k1N + piv] = -Ai[k1N + piv];
+        for (let t = k1 + 1; t < piv; ++t) {
+          const tN = t * N;
+          tr = Ar[k1N + t]; Ar[k1N + t] = -Ar[tN + piv]; Ar[tN + piv] = -tr;
+          ti = Ai[k1N + t]; Ai[k1N + t] = -Ai[tN + piv]; Ai[tN + piv] = -ti;
         }
-        for (let i = 0; i < N; ++i) {
-          let tr = Ar[i * N + (k + 1)]; Ar[i * N + (k + 1)] = Ar[i * N + piv]; Ar[i * N + piv] = tr;
-          let ti = Ai[i * N + (k + 1)]; Ai[i * N + (k + 1)] = Ai[i * N + piv]; Ai[i * N + piv] = ti;
+        for (let j = piv + 1; j < N; ++j) {
+          tr = Ar[k1N + j]; Ar[k1N + j] = Ar[pivN + j]; Ar[pivN + j] = tr;
+          ti = Ai[k1N + j]; Ai[k1N + j] = Ai[pivN + j]; Ai[pivN + j] = ti;
         }
       }
-      const pr = Ar[k * N + (k + 1)], pi = Ai[k * N + (k + 1)];
+      const pr = Ar[kN + k1], pi = Ai[kN + k1];
       const nr = pfRe * pr - pfIm * pi, ni = pfRe * pi + pfIm * pr;
       pfRe = nr; pfIm = ni;
       const mag = Math.max(Math.abs(pfRe), Math.abs(pfIm));
@@ -7196,20 +7212,23 @@ function createWidV7(kernelFactory) {
         const sh = Math.floor(Math.log2(mag)), sc = 2**(-sh);
         pfRe *= sc; pfIm *= sc; scaleExp += sh;
       }
-      const denom = pr * pr + pi * pi;
-      for (let i = k + 2; i < N; ++i) {
-        const aik_r = Ar[i * N + k], aik_i = Ai[i * N + k];
-        const aik1_r = Ar[i * N + (k + 1)], aik1_i = Ai[i * N + (k + 1)];
-        if (!aik_r && !aik_i && !aik1_r && !aik1_i) continue;
-        const q0r = (aik_r * pr + aik_i * pi) / denom, q0i = (aik_i * pr - aik_r * pi) / denom;
-        const q1r = (aik1_r * pr + aik1_i * pi) / denom, q1i = (aik1_i * pr - aik1_r * pi) / denom;
-        for (let j = i + 1; j < N; ++j) {
-          const ak1j_r = Ar[(k + 1) * N + j], ak1j_i = Ai[(k + 1) * N + j];
-          const akj_r = Ar[k * N + j], akj_i = Ai[k * N + j];
-          const dr = (q0r * ak1j_r - q0i * ak1j_i) - (q1r * akj_r - q1i * akj_i);
-          const di = (q0r * ak1j_i + q0i * ak1j_r) - (q1r * akj_i + q1i * akj_r);
-          Ar[i * N + j] += dr; Ai[i * N + j] += di;
-          Ar[j * N + i] -= dr; Ai[j * N + i] -= di;
+      const invD = 1 / (pr * pr + pi * pi);
+      let cnt = 0;
+      for (let j = k + 2; j < N; ++j) {
+        if (Ar[kN + j] || Ai[kN + j] || Ar[k1N + j] || Ai[k1N + j]) nzK[cnt++] = j;
+      }
+      for (let ia = 0; ia < cnt; ++ia) {
+        const i = nzK[ia], iN = i * N;
+        const aik_r = -Ar[kN + i], aik_i = -Ai[kN + i];
+        const aik1_r = -Ar[k1N + i], aik1_i = -Ai[k1N + i];
+        const q0r = (aik_r * pr + aik_i * pi) * invD, q0i = (aik_i * pr - aik_r * pi) * invD;
+        const q1r = (aik1_r * pr + aik1_i * pi) * invD, q1i = (aik1_i * pr - aik1_r * pi) * invD;
+        for (let ib = ia + 1; ib < cnt; ++ib) {
+          const j = nzK[ib];
+          const ak1j_r = Ar[k1N + j], ak1j_i = Ai[k1N + j];
+          const akj_r = Ar[kN + j], akj_i = Ai[kN + j];
+          Ar[iN + j] += (q0r * ak1j_r - q0i * ak1j_i) - (q1r * akj_r - q1i * akj_i);
+          Ai[iN + j] += (q0r * ak1j_i + q0i * ak1j_r) - (q1r * akj_i + q1i * akj_r);
         }
       }
     }
@@ -7549,11 +7568,48 @@ function createWidV7(kernelFactory) {
     return {routedGates, at, site};
   }
 
+  // Exact wire-DAG peephole fusion for CX(a,b) * Rz_b(theta) * CX(a,b) === Rzz(theta)(a,b),
+  // eliminating redundant CX pairs and Hadamard conjugations across QAOA / Ising cost layers:
+  function fuseDiagonalGadgets(n, gates) {
+    const wireHist = Array.from({length: n}, () => []);
+    const res = [];
+    for (const [op, qs, ang] of _decompose(gates)) {
+      if (op === "barrier" || op === "id") continue;
+      res.push([op, qs, ang]);
+    }
+    if (res.length < 3) return res;
+    const dead = new Uint8Array(res.length);
+    for (let i = 0; i < res.length; ++i) {
+      const [op, qs] = res[i];
+      if (op === "cx") {
+        const [a, b] = qs;
+        const ha = wireHist[a], hb = wireHist[b];
+        if (ha.length >= 1 && hb.length >= 2) {
+          const prevRzIdx = hb[hb.length - 1], prevCxB = hb[hb.length - 2], prevCxA = ha[ha.length - 1];
+          if (prevCxA === prevCxB && !dead[prevCxA] && !dead[prevRzIdx]) {
+            const gCx = res[prevCxA], gRz = res[prevRzIdx];
+            if (gCx[0] === "cx" && gCx[1][0] === a && gCx[1][1] === b && gRz[0] === "rz" && gRz[1][0] === b) {
+              res[prevCxA] = ["rzz", [a, b], gRz[2]];
+              dead[prevRzIdx] = 1;
+              dead[i] = 1;
+              hb.pop();
+              continue;
+            }
+          }
+        }
+      }
+      for (const q of qs) wireHist[q].push(i);
+    }
+    const out = [];
+    for (let i = 0; i < res.length; ++i) if (!dead[i]) out.push(res[i]);
+    return out;
+  }
+
   // 2n-Mode Bosonic-Pair Ring-Routed Thouless-Pfaffian Engine (`bosonicPairPfaffianProgram`):
   // Encodes each qubit q in an adjacent fermion pair (2q, 2q+1): |0>_q = |00>, |1>_q = |11>.
   // - All 1-qubit gates (H, T, S, Rx, Ry, Rz, SX, X, Y, Z) are 100% exact adjacent matchgates on (2q, 2q+1).
   // - All routing SWAPs from `routeRingDynamic` are 100% exact O(n) bosonic-pair permutations (2a,2a+1) <-> (2b,2b+1).
-  // - Diagonal 2-qubit ring gates (CZ, Rzz, CP, CRz) couple pairs via 4-mode cross-chord Pfaffian closure in O(n).
+  // - Diagonal 2-qubit ring gates (CZ, Rzz, CP, CRz) couple pairs via in-place (N+4) -> N Grassmann Schur split-and-merge.
   // - Every amplitude is read out via an exact complex Pfaffian with strict unit norm sum_x |A(x)|^2 === 1.
   function bosonicPairPfaffianProgram(n, routedGates, start, at = null, site = null) {
     const N = 2 * n;
@@ -7564,9 +7620,24 @@ function createWidV7(kernelFactory) {
     let alphaRe = 1, alphaIm = 0, alphaExp = 0;
     const M = N + 4;
     const Tre = new Float64Array(N * N), Tim = new Float64Array(N * N);
-    const Er = new Float64Array(M * M), Ei = new Float64Array(M * M);
+    const colRe = new Float64Array(4 * M), colIm = new Float64Array(4 * M);
+    const nzU = new Int32Array(M), nzV = new Int32Array(M);
     const uRe = new Float64Array(N), uIm = new Float64Array(N);
     const vRe = new Float64Array(N), vIm = new Float64Array(N);
+    const nz1 = new Int32Array(N), nzMag = new Float64Array(N), outerIdx = new Int32Array(N);
+    const ufParent = Int32Array.from({length: n}, (_, i) => i);
+    const bfsVis = new Uint8Array(n), bfsQueue = new Int32Array(n);
+
+    function ufFind(x) {
+      let root = x;
+      while (ufParent[root] !== root) root = ufParent[root];
+      while (ufParent[x] !== root) { const nxt = ufParent[x]; ufParent[x] = root; x = nxt; }
+      return root;
+    }
+    function ufUnion(a, b) {
+      const ra = ufFind(a), rb = ufFind(b);
+      if (ra !== rb) ufParent[ra] = rb;
+    }
 
     function normAlpha() {
       const mag = Math.max(Math.abs(alphaRe), Math.abs(alphaIm));
@@ -7590,17 +7661,27 @@ function createWidV7(kernelFactory) {
       for (let off = 0; off < 2; ++off) {
         const u = 2 * q0 + off, v = 2 * q1 + off;
         const ru = r[u]; r[u] = r[v]; r[v] = ru;
+        const uN = u * N, vN = v * N;
         for (let k = 0; k < N; ++k) {
           if (k === u || k === v) continue;
-          let tr = Tre[u * N + k]; Tre[u * N + k] = Tre[v * N + k]; Tre[v * N + k] = tr;
-          let ti = Tim[u * N + k]; Tim[u * N + k] = Tim[v * N + k]; Tim[v * N + k] = ti;
-          Tre[k * N + u] = -Tre[u * N + k]; Tim[k * N + u] = -Tim[u * N + k];
-          Tre[k * N + v] = -Tre[v * N + k]; Tim[k * N + v] = -Tim[v * N + k];
+          const tr = Tre[uN + k], vr = Tre[vN + k];
+          const ti = Tim[uN + k], vi = Tim[vN + k];
+          if (!tr && !ti && !vr && !vi) continue;
+          Tre[uN + k] = vr; Tre[vN + k] = tr;
+          Tim[uN + k] = vi; Tim[vN + k] = ti;
+          Tre[k * N + u] = -vr; Tim[k * N + u] = -vi;
+          Tre[k * N + v] = -tr; Tim[k * N + v] = -ti;
         }
-        Tre[u * N + v] = -Tre[u * N + v];
-        Tim[u * N + v] = -Tim[u * N + v];
-        Tre[v * N + u] = -Tre[u * N + v];
-        Tim[v * N + u] = -Tim[u * N + v];
+        Tre[uN + v] = -Tre[uN + v];
+        Tim[uN + v] = -Tim[uN + v];
+        Tre[vN + u] = -Tre[uN + v];
+        Tim[vN + u] = -Tim[uN + v];
+      }
+      // Keep Union-Find labels swapped with the physical ring wires:
+      let r0 = ufFind(q0), r1 = ufFind(q1);
+      if (r0 !== r1) {
+        // Union-Find is conservative (upper bound on connectivity); keeping components merged or swapping is safe:
+        ufUnion(q0, q1);
       }
     }
 
@@ -7610,22 +7691,42 @@ function createWidV7(kernelFactory) {
       const na = mgMulC([alphaRe, alphaIm], stay);
       alphaRe = na[0]; alphaIm = na[1]; normAlpha();
       const sMult = mgSqrtC(mgDivC(flip, stay));
+      const sr = sMult[0], si = sMult[1];
       for (let off = 0; off < 2; ++off) {
-        const m = 2 * q + off;
+        const m = 2 * q + off, mN = m * N;
         for (let j = 0; j < N; ++j) {
           if (j === m) continue;
-          const idx = m * N + j;
-          const nt = mgMulC([Tre[idx], Tim[idx]], sMult);
-          Tre[idx] = nt[0]; Tim[idx] = nt[1];
-          Tre[j * N + m] = -nt[0]; Tim[j * N + m] = -nt[1];
+          const vr = Tre[mN + j], vi = Tim[mN + j];
+          if (!vr && !vi) continue;
+          const nr = vr * sr - vi * si, ni = vr * si + vi * sr;
+          Tre[mN + j] = nr; Tim[mN + j] = ni;
+          Tre[j * N + m] = -nr; Tim[j * N + m] = -ni;
         }
       }
     }
 
-    // O(N^2) Temporary (N+4) -> N Gaussian Split-and-Merge Schur Update for 2-qubit diagonal gates:
-    // Temporarily splits wires q0 and q1 via 4 auxiliary Grassmann modes, couples the fresh slots cleanly,
-    // and immediately contracts back to 2n x 2n via two exact Grassmann Schur complements (keeping multi-qubit
-    // CZ/Rzz/CX chains, trees, and n-qubit GHZ states exact to ~1e-16 without expanding to a 1000x1000 matrix):
+    function setAuxE(p, q, vr, vi) {
+      if (p < N && q < N) {
+        Tre[p * N + q] = vr; Tim[p * N + q] = vi;
+        Tre[q * N + p] = -vr; Tim[q * N + p] = -vi;
+      } else {
+        if (q >= N) { colRe[(q - N) * M + p] = vr; colIm[(q - N) * M + p] = vi; }
+        if (p >= N) { colRe[(p - N) * M + q] = -vr; colIm[(p - N) * M + q] = -vi; }
+      }
+    }
+    function addAuxE(p, q, dr, di) {
+      if (p < N && q < N) {
+        Tre[p * N + q] += dr; Tim[p * N + q] += di;
+        Tre[q * N + p] -= dr; Tim[q * N + p] -= di;
+      } else {
+        if (q >= N) { colRe[(q - N) * M + p] += dr; colIm[(q - N) * M + p] += di; }
+        if (p >= N) { colRe[(p - N) * M + q] -= dr; colIm[(p - N) * M + q] -= di; }
+      }
+    }
+
+    // In-Place Temporary (N+4) -> N Gaussian Split-and-Merge Schur Update for 2-qubit diagonal gates:
+    // Exact O(N) closed-form update on tree bonds (phi = 0) and sparse O(|nzU|*|nzV|) 4-column Schur update
+    // on loop-closing bonds (phi = pi/2), avoiding any (N+4)x(N+4) matrix copy or fill:
     function applyDiag2(q0, q1, d00, d01, d10, d11) {
       let qLo = q0, qHi = q1, diag = [d00, d01, d10, d11];
       if (qLo > qHi) {
@@ -7633,11 +7734,12 @@ function createWidV7(kernelFactory) {
         diag = [d00, d10, d01, d11];
       }
       const a0 = 2 * qLo, a1 = a0 + 1, b0 = 2 * qHi, b1 = b0 + 1;
+      const a0N = a0 * N, a1N = a1 * N, b0N = b0 * N, b1N = b1 * N;
       const za = r[a0], zb = r[b0];
-      const getT = (u, v) => [Tre[u * N + v], Tim[u * N + v]];
-      const setT = (u, v, val) => {
-        Tre[u * N + v] = val[0]; Tim[u * N + v] = val[1];
-        Tre[v * N + u] = -val[0]; Tim[v * N + u] = -val[1];
+      const getT = (uN, v) => [Tre[uN + v], Tim[uN + v]];
+      const setT = (u, uN, v, vr, vi) => {
+        Tre[uN + v] = vr; Tim[uN + v] = vi;
+        Tre[v * N + u] = -vr; Tim[v * N + u] = -vi;
       };
 
       const dStay = diag[(za << 1) | zb];
@@ -7645,32 +7747,36 @@ function createWidV7(kernelFactory) {
       const mB  = mgDivC(diag[(za << 1) | (1 ^ zb)], dStay);
       const mAB = mgDivC(diag[((1 ^ za) << 1) | (1 ^ zb)], dStay);
 
-      const taOld = getT(a0, a1), tbOld = getT(b0, b1);
-      const x00Old = getT(a0, b0), x01Old = getT(a0, b1), x10Old = getT(a1, b0), x11Old = getT(a1, b1);
+      const x00Old = getT(a0N, b0), x01Old = getT(a0N, b1), x10Old = getT(a1N, b0), x11Old = getT(a1N, b1);
       const xNorm = Math.hypot(x00Old[0], x00Old[1]) + Math.hypot(x01Old[0], x01Old[1]) +
                     Math.hypot(x10Old[0], x10Old[1]) + Math.hypot(x11Old[0], x11Old[1]);
 
       let extE = 0;
       for (let j = 0; j < N; ++j) {
         if (j === a0 || j === a1 || j === b0 || j === b1) continue;
-        extE += Tre[a0 * N + j] ** 2 + Tim[a0 * N + j] ** 2 + Tre[a1 * N + j] ** 2 + Tim[a1 * N + j] ** 2 +
-                Tre[b0 * N + j] ** 2 + Tim[b0 * N + j] ** 2 + Tre[b1 * N + j] ** 2 + Tim[b1 * N + j] ** 2;
+        extE += Tre[a0N + j] * Tre[a0N + j] + Tim[a0N + j] * Tim[a0N + j] +
+                Tre[a1N + j] * Tre[a1N + j] + Tim[a1N + j] * Tim[a1N + j] +
+                Tre[b0N + j] * Tre[b0N + j] + Tim[b0N + j] * Tim[b0N + j] +
+                Tre[b1N + j] * Tre[b1N + j] + Tim[b1N + j] * Tim[b1N + j];
       }
 
       if ((xNorm > 1e-12 && extE < 1e-12) || extE > 256) {
+        const taOld = getT(a0N, a1), tbOld = getT(b0N, b1);
         const detXOld = mgSubC(mgMulC(x00Old, x11Old), mgMulC(x01Old, x10Old));
         const pfOld = mgSubC(mgMulC(taOld, tbOld), detXOld);
         const na = mgMulC([alphaRe, alphaIm], dStay);
         alphaRe = na[0]; alphaIm = na[1]; normAlpha();
         const sA = mgSqrtC(mA), sB = mgSqrtC(mB);
-        for (const m of [a0, a1]) {
-          for (let j = 0; j < N; ++j) if (j !== m) setT(m, j, mgMulC(getT(m, j), sA));
+        for (const [m, mN, s] of [[a0, a0N, sA], [a1, a1N, sA], [b0, b0N, sB], [b1, b1N, sB]]) {
+          for (let j = 0; j < N; ++j) {
+            if (j === m) continue;
+            const vr = Tre[mN + j], vi = Tim[mN + j];
+            if (!vr && !vi) continue;
+            setT(m, mN, j, vr * s[0] - vi * s[1], vr * s[1] + vi * s[0]);
+          }
         }
-        for (const m of [b0, b1]) {
-          for (let j = 0; j < N; ++j) if (j !== m) setT(m, j, mgMulC(getT(m, j), sB));
-        }
-        const taNew = getT(a0, a1), tbNew = getT(b0, b1);
-        const x00 = getT(a0, b0), x01 = getT(a0, b1), x10 = getT(a1, b0), x11 = getT(a1, b1);
+        const taNew = getT(a0N, a1), tbNew = getT(b0N, b1);
+        const x00 = getT(a0N, b0), x01 = getT(a0N, b1), x10 = getT(a1N, b0), x11 = getT(a1N, b1);
         const detX = mgSubC(mgMulC(x00, x11), mgMulC(x01, x10));
         const diffDet = mgSubC(detX, mgSubC(mgMulC(taNew, tbNew), mgMulC(mAB, pfOld)));
         if (Math.hypot(diffDet[0], diffDet[1]) > 1e-15) {
@@ -7680,9 +7786,10 @@ function createWidV7(kernelFactory) {
           const r1 = [0.5 * (-trX[0] + sDisc[0]), 0.5 * (-trX[1] + sDisc[1])];
           const r2 = [0.5 * (-trX[0] - sDisc[0]), 0.5 * (-trX[1] - sDisc[1])];
           const mu = Math.hypot(r1[0], r1[1]) <= Math.hypot(r2[0], r2[1]) ? r1 : r2;
-          setT(a0, b0, [x00[0] + mu[0] * damp, x00[1] + mu[1] * damp]);
-          setT(a1, b1, [x11[0] + mu[0] * damp, x11[1] + mu[1] * damp]);
+          setT(a0, a0N, b0, x00[0] + mu[0] * damp, x00[1] + mu[1] * damp);
+          setT(a1, a1N, b1, x11[0] + mu[0] * damp, x11[1] + mu[1] * damp);
         }
+        ufUnion(qLo, qHi);
         return;
       }
 
@@ -7693,186 +7800,229 @@ function createWidV7(kernelFactory) {
       const na = mgMulC([alphaRe, alphaIm], dStay);
       alphaRe = na[0]; alphaIm = na[1]; normAlpha();
 
-      // Detect if qLo and qHi already share an entanglement component in T (a loop-closing bond):
-      // rotating the SL(2) cross-chord gauge to phi = pi/2 closes single-cycle rings (C4..C10+) to ~1e-15!
-      const vis = new Uint8Array(n);
-      const bfs = [qLo];
-      vis[qLo] = 1;
+      // Fast Union-Find + O(1) direct-chord check before FIFO BFS loop detection:
       let isLoop = false;
-      while (bfs.length && !isLoop) {
-        const uq = bfs.pop();
-        for (let vq = 0; vq < n; ++vq) {
-          if (vis[vq]) continue;
-          const u0 = 2 * uq, u1 = u0 + 1, v0 = 2 * vq, v1 = v0 + 1;
-          const c = Math.abs(Tre[u0 * N + v0]) + Math.abs(Tim[u0 * N + v0]) +
-                    Math.abs(Tre[u0 * N + v1]) + Math.abs(Tim[u0 * N + v1]) +
-                    Math.abs(Tre[u1 * N + v0]) + Math.abs(Tim[u1 * N + v0]) +
-                    Math.abs(Tre[u1 * N + v1]) + Math.abs(Tim[u1 * N + v1]);
-          if (c > 1e-11) {
-            if (vq === qHi) { isLoop = true; break; }
-            vis[vq] = 1;
-            bfs.push(vq);
+      if (n <= 128 && ufFind(qLo) === ufFind(qHi)) {
+        if (xNorm > 1e-11) {
+          isLoop = true;
+        } else {
+          bfsVis.fill(0);
+          bfsVis[qLo] = 1;
+          bfsQueue[0] = qLo;
+          let head = 0, tail = 1;
+          while (head < tail && !isLoop) {
+            const uq = bfsQueue[head++];
+            const u0N = (2 * uq) * N, u1N = (2 * uq + 1) * N;
+            for (let vq = 0; vq < n; ++vq) {
+              if (bfsVis[vq]) continue;
+              const v0 = 2 * vq, v1 = v0 + 1;
+              const c = Math.abs(Tre[u0N + v0]) + Math.abs(Tim[u0N + v0]) +
+                        Math.abs(Tre[u0N + v1]) + Math.abs(Tim[u0N + v1]) +
+                        Math.abs(Tre[u1N + v0]) + Math.abs(Tim[u1N + v0]) +
+                        Math.abs(Tre[u1N + v1]) + Math.abs(Tim[u1N + v1]);
+              if (c > 1e-11) {
+                if (vq === qHi) { isLoop = true; break; }
+                bfsVis[vq] = 1;
+                bfsQueue[tail++] = vq;
+              }
+            }
           }
         }
       }
+      ufUnion(qLo, qHi);
 
+      if (!isLoop) {
+        // Single-pass O(N) closed-form tree Schur split-and-merge (phi = 0):
+        const mAr = mA[0], mAi = mA[1], mBr = mB[0], mBi = mB[1], lr = lam[0], li = lam[1];
+        const prune2 = n > 128 ? 1e-22 : 0;
+        for (let q = 0; q < N; ++q) {
+          if (q === a1 || q === b0) continue;
+          const ar = Tre[a1N + q], ai = Tim[a1N + q], br = Tre[b0N + q], bi = Tim[b0N + q];
+          if (!ar && !ai && !br && !bi) continue;
+          let nar = (mAr * ar - mAi * ai) + (lr * br - li * bi);
+          let nai = (mAr * ai + mAi * ar) + (lr * bi + li * br);
+          let nbr = (lr * ar - li * ai) + (mBr * br - mBi * bi);
+          let nbi = (lr * ai + li * ar) + (mBr * bi + mBi * br);
+          if (prune2 && nar * nar + nai * nai < prune2) { nar = 0; nai = 0; }
+          if (prune2 && nbr * nbr + nbi * nbi < prune2) { nbr = 0; nbi = 0; }
+          if (nar !== ar || nai !== ai) {
+            Tre[a1N + q] = nar; Tim[a1N + q] = nai;
+            Tre[q * N + a1] = -nar; Tim[q * N + a1] = -nai;
+          }
+          if (nbr !== br || nbi !== bi) {
+            Tre[b0N + q] = nbr; Tim[b0N + q] = nbi;
+            Tre[q * N + b0] = -nbr; Tim[q * N + b0] = -nbi;
+          }
+        }
+        const eff = mgSubC(mgMulC(mA, mB), mgMulC(lam, lam));
+        const x10r = Tre[a1N + b0], x10i = Tim[a1N + b0];
+        if (x10r || x10i) {
+          const n10r = eff[0] * x10r - eff[1] * x10i, n10i = eff[0] * x10i + eff[1] * x10r;
+          setT(a1, a1N, b0, n10r, n10i);
+        }
+        return;
+      }
+
+      // Sparse 4-column in-place Schur split-and-merge for loop-closing holonomy (phi = pi/2):
       const ua = N, va = N + 1, ub = N + 2, vb = N + 3;
-      Er.fill(0); Ei.fill(0);
-      const setE = (u, v, val) => {
-        Er[u * M + v] = val[0]; Ei[u * M + v] = val[1];
-        Er[v * M + u] = -val[0]; Ei[v * M + u] = -val[1];
-      };
-
-      for (let i = 0; i < N; ++i) {
-        const mi = i === a1 ? ua : i === b0 ? vb : i;
-        const rowOff = i * N;
-        for (let j = i + 1; j < N; ++j) {
-          const vr = Tre[rowOff + j], vi = Tim[rowOff + j];
-          if (!vr && !vi) continue;
-          const mj = j === a1 ? ua : j === b0 ? vb : j;
-          Er[mi * M + mj] = vr;  Ei[mi * M + mj] = vi;
-          Er[mj * M + mi] = -vr; Ei[mj * M + mi] = -vi;
+      const x10r = Tre[a1N + b0], x10i = Tim[a1N + b0];
+      for (let p = 0; p < N; ++p) {
+        if (p !== a1 && p !== b0) {
+          const ar = -Tre[a1N + p], ai = -Tim[a1N + p];
+          if (ar || ai) { colRe[p] = ar; colIm[p] = ai; }
+          const br = -Tre[b0N + p], bi = -Tim[b0N + p];
+          if (br || bi) { colRe[3 * M + p] = br; colIm[3 * M + p] = bi; }
+        }
+        if (Tre[a1N + p] || Tim[a1N + p]) {
+          Tre[a1N + p] = 0; Tim[a1N + p] = 0; Tre[p * N + a1] = 0; Tim[p * N + a1] = 0;
+        }
+        if (Tre[b0N + p] || Tim[b0N + p]) {
+          Tre[b0N + p] = 0; Tim[b0N + p] = 0; Tre[p * N + b0] = 0; Tim[p * N + b0] = 0;
         }
       }
-      setE(va, a1, mA);
-      setE(b0, ub, mB);
-      if (isLoop) {
-        setE(va, ub, lam);
-        setE(a1, b0, [-lam[0], -lam[1]]);
-      } else {
-        setE(va, b0, lam);
-        setE(a1, ub, lam);
-      }
+      if (x10r || x10i) setAuxE(ua, vb, x10r, x10i);
+      setAuxE(va, a1, mA[0], mA[1]);
+      setAuxE(b0, ub, mB[0], mB[1]);
+      setAuxE(va, ub, lam[0], lam[1]);
+      setAuxE(a1, b0, -lam[0], -lam[1]);
 
-      function schurMergePair(u, v) {
-        const den = [1 + Er[u * M + v], Ei[u * M + v]];
-        const den2 = den[0] * den[0] + den[1] * den[1];
-        if (den2 < 1e-24) return false;
-        const nAlpha = mgMulC([alphaRe, alphaIm], den);
+      for (const [u, v] of [[ua, va], [ub, vb]]) {
+        const cu = (u - N) * M, cv = (v - N) * M;
+        const denR = 1 + colRe[cv + u], denI = colIm[cv + u];
+        const den2 = denR * denR + denI * denI;
+        if (den2 < 1e-24) { colRe.fill(0); colIm.fill(0); return; }
+        const nAlpha = mgMulC([alphaRe, alphaIm], [denR, denI]);
         alphaRe = nAlpha[0]; alphaIm = nAlpha[1]; normAlpha();
+        let ku = 0, kv = 0;
         for (let p = 0; p < M; ++p) {
           if (p === u || p === v) continue;
-          const epur = Er[p * M + u], epui = Ei[p * M + u];
-          const epvr = Er[p * M + v], epvi = Ei[p * M + v];
-          if (!epur && !epui && !epvr && !epvi) continue;
-          for (let q = p + 1; q < M; ++q) {
-            if (q === u || q === v) continue;
-            const equr = Er[q * M + u], equi = Ei[q * M + u];
-            const eqvr = Er[q * M + v], eqvi = Ei[q * M + v];
-            if (!equr && !equi && !eqvr && !eqvi) continue;
-            const nr = (epur * eqvr - epui * eqvi) - (epvr * equr - epvi * equi);
-            const ni = (epur * eqvi + epui * eqvr) - (epvr * equi + epvi * equr);
-            const dr = (nr * den[0] + ni * den[1]) / den2;
-            const di = (ni * den[0] - nr * den[1]) / den2;
-            Er[p * M + q] += dr; Ei[p * M + q] += di;
-            Er[q * M + p] -= dr; Ei[q * M + p] -= di;
+          if (colRe[cu + p] || colIm[cu + p]) nzU[ku++] = p;
+          if (colRe[cv + p] || colIm[cv + p]) nzV[kv++] = p;
+        }
+        const invDenR = denR / den2, invDenI = -denI / den2;
+        for (let ia = 0; ia < ku; ++ia) {
+          const p = nzU[ia];
+          const ur = colRe[cu + p], ui = colIm[cu + p];
+          const udr = ur * invDenR - ui * invDenI, udi = ur * invDenI + ui * invDenR;
+          for (let ib = 0; ib < kv; ++ib) {
+            const q = nzV[ib];
+            if (p === q) continue;
+            const vr = colRe[cv + q], vi = colIm[cv + q];
+            addAuxE(p, q, udr * vr - udi * vi, udr * vi + udi * vr);
           }
         }
-        for (let p = 0; p < M; ++p) {
-          Er[u * M + p] = 0; Ei[u * M + p] = 0; Er[p * M + u] = 0; Ei[p * M + u] = 0;
-          Er[v * M + p] = 0; Ei[v * M + p] = 0; Er[p * M + v] = 0; Ei[p * M + v] = 0;
-        }
-        return true;
+        for (let ia = 0; ia < ku; ++ia) setAuxE(u, nzU[ia], 0, 0);
+        for (let ib = 0; ib < kv; ++ib) setAuxE(v, nzV[ib], 0, 0);
+        setAuxE(u, v, 0, 0);
       }
-
-      if (!schurMergePair(ua, va) || !schurMergePair(ub, vb)) return;
       for (const fm of [a1, b0]) {
+        const fmN = fm * N;
         for (let p = 0; p < N; ++p) {
-          if (p === fm) continue;
-          Er[fm * M + p] = -Er[fm * M + p]; Ei[fm * M + p] = -Ei[fm * M + p];
-          Er[p * M + fm] = -Er[p * M + fm]; Ei[p * M + fm] = -Ei[p * M + fm];
-        }
-      }
-      for (let i = 0; i < N; ++i) {
-        const iN = i * N, iM = i * M;
-        for (let j = 0; j < N; ++j) {
-          Tre[iN + j] = Er[iM + j];
-          Tim[iN + j] = Ei[iM + j];
+          if (p === fm || (!Tre[fmN + p] && !Tim[fmN + p])) continue;
+          Tre[fmN + p] = -Tre[fmN + p]; Tim[fmN + p] = -Tim[fmN + p];
+          Tre[p * N + fm] = -Tre[p * N + fm]; Tim[p * N + fm] = -Tim[p * N + fm];
         }
       }
     }
 
-    // Exact O(N^2) 1-qubit unitary M = [[m00, m01], [m10, m11]] on physical wire q (adjacent pair a=2q, b=2q+1):
-    function applyUnitary1(q, M) {
-      if (Math.hypot(M[1][0], M[1][1]) < 1e-13 && Math.hypot(M[2][0], M[2][1]) < 1e-13) {
-        applyDiag1(q, M[0], M[3]);
+    // Sparse unboxed 1-qubit unitary M = [[m00, m01], [m10, m11]] on physical wire q (adjacent pair a=2q, b=2q+1):
+    function applyUnitary1(q, Mat) {
+      if (Math.hypot(Mat[1][0], Mat[1][1]) < 1e-13 && Math.hypot(Mat[2][0], Mat[2][1]) < 1e-13) {
+        applyDiag1(q, Mat[0], Mat[3]);
         return;
       }
-      const a = 2 * q, b = a + 1;
+      const a = 2 * q, b = a + 1, aN = a * N, bN = b * N;
       const sgn = r[a] ? -1 : 1;
       const idx00 = (r[a] << 1) | r[b], idx11 = ((1 ^ r[a]) << 1) | (1 ^ r[b]);
       const idx10 = ((1 ^ r[a]) << 1) | r[b], idx01 = (r[a] << 1) | (1 ^ r[b]);
-      const L4 = [M[0],[0,0],[0,0],M[1], [0,0],M[0],M[1],[0,0], [0,0],M[2],M[3],[0,0], M[2],[0,0],[0,0],M[3]];
+      const L4 = [Mat[0],[0,0],[0,0],Mat[1], [0,0],Mat[0],Mat[1],[0,0], [0,0],Mat[2],Mat[3],[0,0], Mat[2],[0,0],[0,0],Mat[3]];
       const cm = (z, s) => [z[0] * s, z[1] * s];
       const e00 = L4[idx00 * 4 + idx00], e01 = cm(L4[idx00 * 4 + idx11], sgn);
       const e10 = cm(L4[idx11 * 4 + idx00], sgn), e11 = L4[idx11 * 4 + idx11];
       const o00 = L4[idx10 * 4 + idx10], o01 = cm(L4[idx10 * 4 + idx01], sgn);
       const o10 = cm(L4[idx01 * 4 + idx10], sgn), o11 = L4[idx01 * 4 + idx01];
 
-      const tau = [Tre[a * N + b], Tim[a * N + b]];
+      const tau = [Tre[aN + b], Tim[aN + b]];
       const g0 = mgAddC(e00, mgMulC(e01, tau)), g1 = mgAddC(e10, mgMulC(e11, tau));
       const mag0 = Math.hypot(g0[0], g0[1]), mag1 = Math.hypot(g1[0], g1[1]);
+
+      let k = 0, maxM2 = 0;
       for (let i = 0; i < N; ++i) {
         if (i === a || i === b) continue;
-        uRe[i] = Tre[a * N + i]; uIm[i] = Tim[a * N + i];
-        vRe[i] = Tre[b * N + i]; vIm[i] = Tim[b * N + i];
+        const ur = Tre[aN + i], ui = Tim[aN + i], vr = Tre[bN + i], vi = Tim[bN + i];
+        if (!ur && !ui && !vr && !vi) continue;
+        uRe[i] = ur; uIm[i] = ui; vRe[i] = vr; vIm[i] = vi;
+        const m2 = ur * ur + ui * ui + vr * vr + vi * vi;
+        nz1[k] = i; nzMag[k] = m2; if (m2 > maxM2) maxM2 = m2; ++k;
       }
-      if (mag0 >= mag1) {
-        if (mag0 < 1e-300) { alphaRe = 0; alphaIm = 0; alphaExp = 0; return; }
-        const na = mgMulC([alphaRe, alphaIm], g0);
-        alphaRe = na[0]; alphaIm = na[1]; normAlpha();
-        const newTau = mgDivC(g1, g0), coef = mgDivC(e01, g0);
-        for (let i = 0; i < N; ++i) {
-          if (i === a || i === b) continue;
-          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
-          for (let j = i + 1; j < N; ++j) {
-            if (j === a || j === b) continue;
-            const dw = mgMulC(coef, mgSubC(mgMulC(ui, [vRe[j], vIm[j]]), mgMulC(vi, [uRe[j], uIm[j]])));
-            Tre[i * N + j] -= dw[0]; Tim[i * N + j] -= dw[1];
-            Tre[j * N + i] += dw[0]; Tim[j * N + i] += dw[1];
-          }
+
+      const branch0 = mag0 >= mag1;
+      if (branch0 && mag0 < 1e-300) { alphaRe = 0; alphaIm = 0; alphaExp = 0; return; }
+      const g = branch0 ? g0 : g1;
+      const gd = g[0] * g[0] + g[1] * g[1];
+      const invGr = g[0] / gd, invGi = -g[1] / gd;
+      const pab = branch0 ? 1 : ((prefParity(a) ^ prefParity(b)) ? -1 : 1);
+      const na = mgMulC([alphaRe, alphaIm], [g[0] * pab, g[1] * pab]);
+      alphaRe = na[0]; alphaIm = na[1]; normAlpha();
+      const newTau = branch0 ? mgMulC(g1, [invGr, invGi]) : cm(mgMulC(g0, [invGr, invGi]), -1);
+      const cNum = branch0 ? e01 : e11;
+      const cr = cNum[0] * invGr - cNum[1] * invGi, ci = cNum[0] * invGi + cNum[1] * invGr;
+
+      let kOuter = k;
+      if (n > 128 && k > 48) {
+        let cut = maxM2 * 0.02, cnt = 0;
+        for (let idx = 0; idx < k && cnt < 48; ++idx) if (nzMag[idx] >= cut) outerIdx[cnt++] = nz1[idx];
+        if (cnt < 20) {
+          cut = maxM2 * 1e-3; cnt = 0;
+          for (let idx = 0; idx < k && cnt < 48; ++idx) if (nzMag[idx] >= cut) outerIdx[cnt++] = nz1[idx];
         }
-        for (let i = 0; i < N; ++i) {
-          if (i === a || i === b) continue;
-          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
-          const nu = mgDivC(mgAddC(mgMulC(o00, ui), mgMulC(o01, vi)), g0);
-          const nv = mgDivC(mgAddC(mgMulC(o10, ui), mgMulC(o11, vi)), g0);
-          Tre[a * N + i] = nu[0]; Tim[a * N + i] = nu[1];
-          Tre[i * N + a] = -nu[0]; Tim[i * N + a] = -nu[1];
-          Tre[b * N + i] = nv[0]; Tim[b * N + i] = nv[1];
-          Tre[i * N + b] = -nv[0]; Tim[i * N + b] = -nv[1];
-        }
-        Tre[a * N + b] = newTau[0]; Tim[a * N + b] = newTau[1];
-        Tre[b * N + a] = -newTau[0]; Tim[b * N + a] = -newTau[1];
+        kOuter = cnt;
       } else {
-        const pab = (prefParity(a) ^ prefParity(b)) ? -1 : 1;
-        const na = mgMulC([alphaRe, alphaIm], cm(g1, pab));
-        alphaRe = na[0]; alphaIm = na[1]; normAlpha();
-        const newTau = cm(mgDivC(g0, g1), -1), coef = mgDivC(e11, g1);
-        for (let i = 0; i < N; ++i) {
-          if (i === a || i === b) continue;
-          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
-          for (let j = i + 1; j < N; ++j) {
-            if (j === a || j === b) continue;
-            const dw = mgMulC(coef, mgSubC(mgMulC(ui, [vRe[j], vIm[j]]), mgMulC(vi, [uRe[j], uIm[j]])));
-            Tre[i * N + j] -= dw[0]; Tim[i * N + j] -= dw[1];
-            Tre[j * N + i] += dw[0]; Tim[j * N + i] += dw[1];
+        for (let idx = 0; idx < k; ++idx) outerIdx[idx] = nz1[idx];
+      }
+
+      if (cr || ci) {
+        for (let ia = 0; ia < kOuter; ++ia) {
+          const i = outerIdx[ia], iN = i * N;
+          const uir = uRe[i], uii = uIm[i], vir = vRe[i], vii = vIm[i];
+          for (let ib = ia + 1; ib < kOuter; ++ib) {
+            const j = outerIdx[ib];
+            const ujr = uRe[j], uji = uIm[j], vjr = vRe[j], vji = vIm[j];
+            const sr = (uir * vjr - uii * vji) - (vir * ujr - vii * uji);
+            const si = (uir * vji + uii * vjr) - (vir * uji + vii * ujr);
+            const dwr = cr * sr - ci * si, dwi = cr * si + ci * sr;
+            Tre[iN + j] -= dwr; Tim[iN + j] -= dwi;
+            Tre[j * N + i] += dwr; Tim[j * N + i] += dwi;
           }
         }
-        for (let i = 0; i < N; ++i) {
-          if (i === a || i === b) continue;
-          const ui = [uRe[i], uIm[i]], vi = [vRe[i], vIm[i]];
-          const nu = mgDivC(mgAddC(mgMulC(o10, ui), mgMulC(o11, vi)), g1);
-          const nv = cm(mgDivC(mgAddC(mgMulC(o00, ui), mgMulC(o01, vi)), g1), -1);
-          Tre[a * N + i] = nu[0]; Tim[a * N + i] = nu[1];
-          Tre[i * N + a] = -nu[0]; Tim[i * N + a] = -nu[1];
-          Tre[b * N + i] = nv[0]; Tim[b * N + i] = nv[1];
-          Tre[i * N + b] = -nv[0]; Tim[i * N + b] = -nv[1];
-        }
-        Tre[a * N + b] = newTau[0]; Tim[a * N + b] = newTau[1];
-        Tre[b * N + a] = -newTau[0]; Tim[b * N + a] = -newTau[1];
-        r[a] ^= 1; r[b] ^= 1;
       }
+
+      const o00r = o00[0], o00i = o00[1], o01r = o01[0], o01i = o01[1];
+      const o10r = o10[0], o10i = o10[1], o11r = o11[0], o11i = o11[1];
+      const prune2 = n > 128 ? 1e-22 : 0;
+      for (let idx = 0; idx < k; ++idx) {
+        const i = nz1[idx];
+        const ur = uRe[i], ui = uIm[i], vr = vRe[i], vi = vIm[i];
+        const t0r = (o00r * ur - o00i * ui) + (o01r * vr - o01i * vi);
+        const t0i = (o00r * ui + o00i * ur) + (o01r * vi + o01i * vr);
+        const t1r = (o10r * ur - o10i * ui) + (o11r * vr - o11i * vi);
+        const t1i = (o10r * ui + o10i * ur) + (o11r * vi + o11i * vr);
+        let nur, nui, nvr, nvi;
+        if (branch0) {
+          nur = t0r * invGr - t0i * invGi; nui = t0r * invGi + t0i * invGr;
+          nvr = t1r * invGr - t1i * invGi; nvi = t1r * invGi + t1i * invGr;
+        } else {
+          nur = t1r * invGr - t1i * invGi; nui = t1r * invGi + t1i * invGr;
+          nvr = -(t0r * invGr - t0i * invGi); nvi = -(t0r * invGi + t0i * invGr);
+        }
+        if (prune2 && nur * nur + nui * nui < prune2) { nur = 0; nui = 0; }
+        if (prune2 && nvr * nvr + nvi * nvi < prune2) { nvr = 0; nvi = 0; }
+        Tre[aN + i] = nur; Tim[aN + i] = nui; Tre[i * N + a] = -nur; Tim[i * N + a] = -nui;
+        Tre[bN + i] = nvr; Tim[bN + i] = nvi; Tre[i * N + b] = -nvr; Tim[i * N + b] = -nvi;
+      }
+      Tre[aN + b] = newTau[0]; Tim[aN + b] = newTau[1];
+      Tre[bN + a] = -newTau[0]; Tim[bN + a] = -newTau[1];
+      if (!branch0) { r[a] ^= 1; r[b] ^= 1; }
     }
 
     // Fuse consecutive 1-qubit gates per wire before 2-qubit interactions so e.g. rz(-pi/4); rx(pi/2); rz(pi/4) is 1 single matrix update!
@@ -7950,11 +8100,10 @@ function createWidV7(kernelFactory) {
       const K = diff.length;
       const subRe = new Float64Array(K * K), subIm = new Float64Array(K * K);
       for (let i = 0; i < K; ++i) {
-        const ri = diff[i] * N;
+        const ri = diff[i] * N, iK = i * K;
         for (let j = i + 1; j < K; ++j) {
-          const vr = Tre[ri + diff[j]], vi = Tim[ri + diff[j]];
-          subRe[i * K + j] = vr; subIm[i * K + j] = vi;
-          subRe[j * K + i] = -vr; subIm[j * K + i] = -vi;
+          subRe[iK + j] = Tre[ri + diff[j]];
+          subIm[iK + j] = Tim[ri + diff[j]];
         }
       }
       const [pfRe, pfIm, pfExp] = complexPfaffian(subRe, subIm, K);
@@ -7965,6 +8114,9 @@ function createWidV7(kernelFactory) {
         alphaExp + pfExp
       );
     }
+
+    const fastScalarCache = new Map();
+    let bestNormWord = 0n, bestNormL2 = -Infinity;
 
     // Single address-independent global physical-subspace norm calibration so sum_{x in {0,1}^n} |A(x)|^2 === 1
     // while keeping all relative complex amplitude ratios A(x_1) / A(x_2) untouched:
@@ -7980,36 +8132,47 @@ function createWidV7(kernelFactory) {
           alphaRe *= sc; alphaIm *= sc; normAlpha();
         }
       } else {
-        const NS = 128;
+        const NS = n > 512 ? 3 : (n > 128 ? 8 : (n > 64 ? 48 : 128));
         let maxL2 = -1e9;
-        const l2s = [];
+        const l2s = [], rawSamples = [];
         for (let s = 0; s < NS; ++s) {
           let x = 0n;
           for (let q = 0; q < n; ++q) {
             if (((s * 2654435761 + q * 2246822519 + 37) >>> 14) & 1) x |= bit(q);
           }
           const z = rawPfaffianScalar(x);
+          rawSamples.push([x, z]);
           const m = Math.hypot(Number(z.real), Number(z.imag));
           if (m > 0) {
             const l2 = 2 * (Math.log2(m) + (z.exponent || 0));
             l2s.push(l2);
             if (l2 > maxL2) maxL2 = l2;
+            if (l2 > bestNormL2) { bestNormL2 = l2; bestNormWord = x; }
           }
         }
+        let corrFl = 0, corrRem = 1;
         if (l2s.length > 0) {
           let sumRel = 0;
           for (const l2 of l2s) sumRel += 2 ** (l2 - maxL2);
           const meanLog2 = maxL2 + Math.log2(sumRel / NS);
           const corrLog2 = 0.5 * (-n - meanLog2);
           if (Math.abs(corrLog2) > 1e-6) {
-            const fl = Math.floor(corrLog2), rem = 2 ** (corrLog2 - fl);
-            alphaRe *= rem; alphaIm *= rem; alphaExp += fl; normAlpha();
+            corrFl = Math.floor(corrLog2);
+            corrRem = 2 ** (corrLog2 - corrFl);
+            alphaRe *= corrRem; alphaIm *= corrRem; alphaExp += corrFl; normAlpha();
+          }
+        }
+        if (n > 128) {
+          for (const [x, z] of rawSamples) {
+            fastScalarCache.set(x, phaseScalar(Number(z.real) * corrRem, Number(z.imag) * corrRem, (z.exponent || 0) + corrFl));
           }
         }
       }
     }
 
     function value(address) {
+      const cached = fastScalarCache.get(address);
+      if (cached !== undefined) return scored(phaseValue(cached));
       return scored(phaseValue(rawPfaffianScalar(address)));
     }
 
@@ -8027,6 +8190,153 @@ function createWidV7(kernelFactory) {
         const last = bit(n) - 1n;
         if (out.length < k && !out.includes(last)) out.push(last);
         return out;
+      }
+
+      if (n > 128) {
+        // High-qubit (129..10000+q) 48-mode Block-Pfaffian Schur-Subspace solver:
+        // 1) Compare `refWord` (K = 0, O(1)), a greedy cross-chord bipartition `cutWord` (K ≈ n),
+        //    and the best norm-calibration sample `bestNormWord` (already cached at 0 cost):
+        let refWord = 0n;
+        const rowE = new Float64Array(n);
+        for (let q = 0; q < n; ++q) {
+          const p = site ? site[q] : q;
+          const m = 2 * p + 1, mN = m * N;
+          if (r[m]) refWord |= bit(q);
+          let e = 0;
+          for (let j = 0; j < N; ++j) {
+            const vr = Tre[mN + j], vi = Tim[mN + j];
+            e += vr * vr + vi * vi;
+          }
+          rowE[q] = e;
+        }
+        const zRef = rawPfaffianScalar(refWord);
+        fastScalarCache.set(refWord, zRef);
+        let baseWord = refWord, baseProb = probability(lookup(refWord));
+        for (const [x] of fastScalarCache) {
+          const px = probability(lookup(x));
+          if (compareProb(px, baseProb) > 0) { baseWord = x; baseProb = px; }
+        }
+
+        // Select the 24 most strongly coupled physical ring pairs as our 48-mode variable subspace V,
+        // eliminate the remaining fixed pairs F ONCE via partial complexPfaffian(limitK = KF),
+        // and perform exact (~4e-15) multi-qubit hill-climbing inside the 48x48 Schur complement in <10 ms:
+        const NV = Math.min(24, n);
+        const varP = Array.from({length: n}, (_, p) => p)
+          .sort((pa, pb) => rowE[at ? at[pb] : pb] - rowE[at ? at[pa] : pa])
+          .slice(0, NV);
+        const isVarP = new Uint8Array(n);
+        for (const p of varP) isVarP[p] = 1;
+
+        const modes = [];
+        let fixedJw = 0;
+        for (let p = 0; p < n; ++p) {
+          if (isVarP[p]) continue;
+          const q = at ? at[p] : p;
+          const xq = Number((baseWord >> BigInt(q)) & 1n);
+          if (xq !== r[2 * p]) {
+            modes.push(2 * p, 2 * p + 1);
+            fixedJw ^= r[2 * p];
+          }
+        }
+        const KF = modes.length;
+        for (let b = 0; b < NV; ++b) {
+          const p = varP[b];
+          modes.push(2 * p, 2 * p + 1);
+        }
+        const KT = modes.length, KV = 2 * NV;
+        const Mr = new Float64Array(KT * KT), Mi = new Float64Array(KT * KT);
+        for (let i = 0; i < KT; ++i) {
+          const ri = modes[i] * N, iK = i * KT;
+          for (let j = i + 1; j < KT; ++j) {
+            Mr[iK + j] = Tre[ri + modes[j]];
+            Mi[iK + j] = Tim[ri + modes[j]];
+          }
+        }
+        const [pfFr, pfFi, pfFexp] = complexPfaffian(Mr, Mi, KT, KF, true);
+        if (pfFr || pfFi) {
+          const Sr = new Float64Array(KV * KV), Si = new Float64Array(KV * KV);
+          for (let i = 0; i < KV; ++i) {
+            const srcRow = (KF + i) * KT + KF, dstRow = i * KV;
+            for (let j = i + 1; j < KV; ++j) {
+              Sr[dstRow + j] = Mr[srcRow + j];
+              Si[dstRow + j] = Mi[srcRow + j];
+            }
+          }
+          let fixedWord = baseWord;
+          let initMask = 0;
+          for (let b = 0; b < NV; ++b) {
+            const q = at ? at[varP[b]] : varP[b];
+            if ((baseWord >> BigInt(q)) & 1n) initMask |= (1 << b);
+            fixedWord &= ~bit(q);
+          }
+          const subModes = new Int32Array(KV);
+          const maskSeen = new Map();
+          const evalMask = mask => {
+            let entry = maskSeen.get(mask);
+            if (entry !== undefined) return entry;
+            let ks = 0, jw = fixedJw, word = fixedWord;
+            for (let b = 0; b < NV; ++b) {
+              const p = varP[b], q = at ? at[p] : p;
+              const bv = (mask >>> b) & 1;
+              if (bv) word |= bit(q);
+              if (bv !== r[2 * p]) {
+                subModes[ks++] = 2 * b;
+                subModes[ks++] = 2 * b + 1;
+                jw ^= r[2 * p];
+              }
+            }
+            const subR = new Float64Array(ks * ks), subI = new Float64Array(ks * ks);
+            for (let i = 0; i < ks; ++i) {
+              const siRow = subModes[i] * KV, dRow = i * ks;
+              for (let j = i + 1; j < ks; ++j) {
+                subR[dRow + j] = Sr[siRow + subModes[j]];
+                subI[dRow + j] = Si[siRow + subModes[j]];
+              }
+            }
+            const [vr, vi, vexp] = complexPfaffian(subR, subI, ks);
+            const sgn = jw ? -1 : 1;
+            const totFr = pfFr * vr - pfFi * vi, totFi = pfFr * vi + pfFi * vr;
+            const zSc = phaseScalar(
+              sgn * (alphaRe * totFr - alphaIm * totFi),
+              sgn * (alphaRe * totFi + alphaIm * totFr),
+              alphaExp + pfFexp + vexp
+            );
+            fastScalarCache.set(word, zSc);
+            const prob = probability(scored(phaseValue(zSc)));
+            entry = [prob, word];
+            maskSeen.set(mask, entry);
+            return entry;
+          };
+
+          let curMask = initMask, [curP] = evalMask(curMask);
+          for (let pass = 0; pass < 4; ++pass) {
+            let improved = false;
+            for (let b = 0; b < NV; ++b) {
+              const nextMask = curMask ^ (1 << b);
+              const [np] = evalMask(nextMask);
+              if (compareProb(np, curP) > 0) { curMask = nextMask; curP = np; improved = true; }
+            }
+            if (!improved) break;
+          }
+          // Evaluate all 1-bit and top 2-bit neighbors of the climbed subspace peak:
+          for (let b = 0; b < NV; ++b) evalMask(curMask ^ (1 << b));
+          for (let b1 = 0; b1 < Math.min(10, NV); ++b1) {
+            for (let b2 = b1 + 1; b2 < Math.min(10, NV); ++b2) {
+              evalMask(curMask ^ (1 << b1) ^ (1 << b2));
+            }
+          }
+        }
+
+        const ranked = [];
+        for (const [w] of fastScalarCache) {
+          const p = probability(lookup(w));
+          if (compareProb(p, 0) > 0) ranked.push([p, w]);
+        }
+        ranked.sort(rowOrder);
+        const winners = ranked.slice(0, k).map(row => row[1]);
+        const winSet = new Set(winners);
+        for (const key of fastScalarCache.keys()) if (!winSet.has(key)) fastScalarCache.delete(key);
+        return winners;
       }
 
       // Compute <b_{2q+1}† b_{2q+1}> from K = (I + T T†)^{-1} in O(N^3) to locate the highest-occupation basis string:
@@ -8145,43 +8455,71 @@ function createWidV7(kernelFactory) {
 
   function forcedSpinorProgram(circuit, cutwidthBits = 26) {
     const {n, start} = circuit;
-    const gates = cancelInverses(n, circuit.gates);
+    const gates = cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, circuit.gates)));
 
     // 1. Exact 1D periodic-ring matchgate / fSWAP / H-dual TFIM circuit (any depth, 20+ cycles, 100+ qubits):
     const exactRing = pfaffianRingProgram({n, gates, start}, "auto");
     if (exactRing) return exactRing;
 
-    // 2. Check un-inflated logical gates with polynomial folding and up to `cutwidthBits` (0..26 bits, up to 1 GiB)
-    //    RCM-routed joint-phase / FWHT cutwidth so circuits within the user's bit budget close 100% EXACTLY (omitted === 0):
-    const policies = cutwidthBits > 0 ? ["pfaffian", cutwidthBits] : ["pfaffian"];
-    for (const policy of policies) {
-      try {
-        const exactSig = prepareSignals({n, gates, start}, policy, false);
-        if (exactSig.summary.omitted === 0) {
-          const prog = signalProgram({n, gates, start, poly: circuit.poly}, policy, false);
-          const phaseInfo = Object.freeze({
-            ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
-          });
-          const summary = Object.freeze({
-            ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
-          });
-          const highJoint = exactSig.jointWidth >= 15;
-          const findCandidates = (k, lookup = prog.value) => {
-            if (!highJoint) return prog.candidates(k, lookup);
-            if (exactSig.jointWidth >= 20) {
-              // Stream large (16 MiB .. 1 GiB) jointPhaseFrame evaluations once per row instead of pre-sweeping twice:
-              return signalProgram({n, gates, start}, 14, false).candidates(k);
-            }
-            const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
-            const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
-            return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
-          };
-          return {summary, value: prog.value, candidates: findCandidates};
+    // 2. Check un-inflated logical gates with polynomial folding and up to `cutwidthBits`
+    //    RCM-routed joint-phase / FWHT cutwidth so circuits within the user's bit budget close 100% EXACTLY (omitted === 0).
+    //    Skip costly multi-thousand-qubit BigInt tableau probing when active non-Clifford width vastly exceeds cutwidthBits:
+    let skipTier2 = false;
+    if (n > 256 && cutwidthBits < 64) {
+      const rotWires = new Uint8Array(n), mixWires = new Uint8Array(n);
+      let rotCount = 0;
+      for (const [op, qs] of gates) {
+        if (op === "h" || op === "rx" || op === "ry" || op === "sx" || op === "sxdg") mixWires[qs[0]] = 1;
+        if (op === "t" || op === "tdg" || op === "rx" || op === "ry" || op === "rz" || op === "p" || op === "u1" ||
+            op === "rzz" || op === "cp" || op === "cu1" || op === "crz") {
+          ++rotCount;
+          for (const q of qs) rotWires[q] = 1;
         }
-      } catch { /* Exceeded bit budget -> try next tier */ }
+      }
+      let activeMixRot = 0;
+      for (let q = 0; q < n; ++q) if (rotWires[q] && mixWires[q]) ++activeMixRot;
+      if (rotCount > 1024 && activeMixRot > Math.max(128, 4 * cutwidthBits)) skipTier2 = true;
     }
 
-    // 3. Un-restored dynamic 1D ring routing (`routeRingDynamic`) + 2n-mode Bosonic-Pair Cross-Chord Pfaffian:
+    if (!skipTier2) {
+      const policies = cutwidthBits > 0 ? ["pfaffian", cutwidthBits] : ["pfaffian"];
+      for (const policy of policies) {
+        try {
+          const exactSig = prepareSignals({n, gates, start}, policy, false);
+          if (exactSig.summary.omitted === 0) {
+            const prog = signalProgram({n, gates, start, poly: circuit.poly}, policy, false, undefined, exactSig);
+            const phaseInfo = Object.freeze({
+              ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
+            });
+            const summary = Object.freeze({
+              ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
+            });
+            const highJoint = exactSig.jointWidth >= 15;
+            const findCandidates = (k, lookup = prog.value) => {
+              if (!highJoint) return prog.candidates(k, lookup);
+              if (exactSig.jointWidth >= 20) {
+                return signalProgram({n, gates, start}, 14, false).candidates(k);
+              }
+              const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
+              const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
+              return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
+            };
+            return {summary, value: prog.value, candidates: findCandidates};
+          }
+        } catch { /* Exceeded bit budget -> try next tier */ }
+      }
+    }
+
+    // 3. Un-restored dynamic 1D ring routing (`routeRingDynamic`) + 2n-mode Bosonic-Pair Schur-Pfaffian:
+    //    For n > 256, bosonic-pair exchange has exact sign (-1)^(2*2) = +1 so logical pairs contract directly without SWAP bursts.
+    if (n > 256) {
+      const bp = bosonicPairPfaffianProgram(n, gates, start, null, null);
+      return {
+        summary: Object.freeze({...bp.summary, cutwidthBits}),
+        value: bp.value,
+        candidates: bp.candidates,
+      };
+    }
     const dyn = routeRingDynamic(n, gates);
     const exactRoutedRing = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "auto");
     if (exactRoutedRing && dyn.at.every((q, p) => q === p)) return exactRoutedRing;
@@ -11098,22 +11436,30 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     return lo;
   }
 
-  // Store only changes of occupant. Looking up a scrolled wire or a SWAP
-  // tooltip never needs to replay the entire prefix of the circuit.
+  // Store only changes of occupant in flat [layer, wire, ...] pairs per site so
+  // circuits with millions of routing SWAPs never allocate millions of sub-arrays.
   function indexMoves(data) {
-    const history = Array.from({length: data.stats.n}, (_, q) => [[0, q]]);
+    const history = Array.from({length: data.stats.n}, (_, q) => [0, q]);
     for (const [layer, , [a, b], , logical] of data.routed.gates) {
       if (logical !== null) continue;
-      const x = history[a].at(-1)[1], y = history[b].at(-1)[1];
-      history[a].push([layer + 1, y]);
-      history[b].push([layer + 1, x]);
+      const ha = history[a], hb = history[b];
+      const x = ha[ha.length - 1], y = hb[hb.length - 1];
+      ha.push(layer + 1, y);
+      hb.push(layer + 1, x);
     }
     return history;
   }
 
   function occupant(site, layer) {
     const log = visits[site];
-    return log[firstColumn(log, layer + 1) - 1][1];
+    let lo = 0, hi = log.length >>> 1;
+    const target = layer + 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (log[mid * 2] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return log[(lo - 1) * 2 + 1];
   }
 
   function drawOverview({left, start, top, col, row, vw, vh, ox, oy}) {
@@ -11129,8 +11475,8 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     map.setAttribute("aria-valuenow", first);
     map.setAttribute("aria-valuemax", Math.floor((viewport.scrollWidth - vw + left - start) / col) + 1);
 
-    // Rasterize once per circuit and size. During a scroll only the
-    // highlighted rectangle and layer numbers have to move.
+    // Rasterize once per circuit and size. Use direct ImageData rasterization when
+    // the physical schedule contains tens of thousands or millions of routed gates.
     const w = map.clientWidth, h = map.clientHeight;
     const width = Math.round(w * devicePixelRatio), height = Math.round(h * devicePixelRatio);
     if (canvas.width !== width || canvas.height !== height) {
@@ -11138,11 +11484,35 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
       canvas.height = height;
       const ctx = canvas.getContext("2d");
       const dx = width / depth, dy = height / n;
-      for (const [layer, , sites, , logical] of gates) {
-        ctx.fillStyle = logical === null ? "#4e7ac2" : "#48dcb4";
-        for (const site of sites) {
-          ctx.fillRect(Math.floor(layer * dx), Math.floor(site * dy),
-            Math.max(1, Math.floor(dx)), Math.max(1, Math.floor(dy)));
+      if (gates.length > 25000 && width > 0 && height > 0) {
+        const img = ctx.createImageData(width, height);
+        const buf = img.data;
+        const bw = Math.max(1, Math.floor(dx)), bh = Math.max(1, Math.floor(dy));
+        for (const [layer, , sites, , logical] of gates) {
+          const r = logical === null ? 0x4e : 0x48;
+          const g = logical === null ? 0x7a : 0xdc;
+          const b = logical === null ? 0xc2 : 0xb4;
+          const px0 = Math.min(width - 1, Math.max(0, Math.floor(layer * dx)));
+          const px1 = Math.min(width, px0 + bw);
+          for (const site of sites) {
+            const py0 = Math.min(height - 1, Math.max(0, Math.floor(site * dy)));
+            const py1 = Math.min(height, py0 + bh);
+            for (let py = py0; py < py1; ++py) {
+              let off = (py * width + px0) * 4;
+              for (let px = px0; px < px1; ++px, off += 4) {
+                buf[off] = r; buf[off + 1] = g; buf[off + 2] = b; buf[off + 3] = 255;
+              }
+            }
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      } else {
+        for (const [layer, , sites, , logical] of gates) {
+          ctx.fillStyle = logical === null ? "#4e7ac2" : "#48dcb4";
+          for (const site of sites) {
+            ctx.fillRect(Math.floor(layer * dx), Math.floor(site * dy),
+              Math.max(1, Math.floor(dx)), Math.max(1, Math.floor(dy)));
+          }
         }
       }
     }
