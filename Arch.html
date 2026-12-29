@@ -4272,6 +4272,7 @@ function createWidV7(kernelFactory) {
     const rowX = new Uint32Array(n * W), rowZ = new Uint32Array(n * W);
     const rowK = new Uint8Array(n);
     const rowPiv = new Int32Array(n).fill(-1), pivRow = new Int32Array(n).fill(-1);
+    const pivotOrder = new Map();
     const wordW = new Uint32Array(W);
     bigIntToWords(start, wordW, 0, W);
     for (let q = 0; q < n; ++q) {
@@ -4284,6 +4285,7 @@ function createWidV7(kernelFactory) {
       if (bBit < 0) return;
       rowPiv[rIdx] = bBit;
       pivRow[bBit] = rIdx;
+      pivotOrder.set(bBit, rIdx);
       const bw = bBit >>> 5, bm = (1 << (bBit & 31)) >>> 0, rOff = rIdx * W, rk = rowK[rIdx];
       for (let a = 0; a < n; ++a) {
         if (a === rIdx) continue;
@@ -4303,6 +4305,7 @@ function createWidV7(kernelFactory) {
         else {
           pivRow[bBit] = -1;
           rowPiv[rIdx] = -1;
+          pivotOrder.delete(bBit);
           pivot(rIdx, lowBitWordIndex(rowX, rIdx * W, W));
         }
       }
@@ -4362,9 +4365,7 @@ function createWidV7(kernelFactory) {
     const word = wordsToBigInt(wordW, 0, W);
     const pivots = new Map();
     const supW = new Uint32Array(W);
-    for (let g = 0; g < n; ++g) {
-      const bBit = rowPiv[g];
-      if (bBit < 0) continue;
+    for (const [bBit, g] of pivotOrder) {
       const pMask = bits[bBit];
       supW[bBit >>> 5] |= (1 << (bBit & 31)) >>> 0;
       pivots.set(pMask, {
