@@ -6257,7 +6257,10 @@ function createWidV7(kernelFactory) {
     function factors(ws) {
       const masks = ops.map(op => [op.x & support, 0n, op.theta * op.theta || 1]);
       for (const {output} of terminal) if (output) masks.push([0n, output, 1]);
-      const buf = ws || new Float64Array(2 * (2 ** width));
+      let buf = ws || null;
+      if (!buf) {
+        try { buf = new Float64Array(2 * (2 ** width)); } catch { buf = null; }
+      }
       return [{masks, leaves: null, subOps: ops, work: ops.length, evalLp: (coords, t) => probToLp(probability(value(coords, t, buf)))}];
     }
     return {value, candidates, transDirs, factors, width, rotations:ops.length, mask};
@@ -6372,8 +6375,7 @@ function createWidV7(kernelFactory) {
         continue;
       }
       const full = signalBasis(group.ops, ref.support, maxBits);
-      const tableCap = Math.min(maxBits, 30);
-      if (full.required > tableCap) {
+      if (full.required > maxBits || bit(full.required) > 1048576n) {
         const frame = weightedFrame(group.ops, ref.support) || singleShiftFrame(group.ops, ref.support);
         if (frame) {
           frames.push(frame);
@@ -6382,11 +6384,11 @@ function createWidV7(kernelFactory) {
         }
         let coupled;
         if (full.translations <= maxBits) {
-          coupled = jointPhaseFrame(group, ref.support, full, tableCap);
+          coupled = jointPhaseFrame(group, ref.support, full, maxBits);
           if (!coupled || coupled.width > 8) {
             order ??= [phaseOrder(n, plan, rotations), ...phaseOrdersRouted(n, plan, rotations)];
             for (const cmp of order) {
-              const targetLimit = coupled ? coupled.width - 1 : tableCap;
+              const targetLimit = coupled ? coupled.width - 1 : maxBits;
               if (targetLimit < 1) break;
               const ops = group.ops.slice().sort(cmp);
               if (ops.some((op, j) => op !== group.ops[j])) {
@@ -6399,15 +6401,22 @@ function createWidV7(kernelFactory) {
             }
           }
         }
+        let coupledFitsDense = false;
         if (coupled) {
+          try {
+            new Float64Array(2 * (2 ** coupled.width));
+            coupledFitsDense = true;
+          } catch { coupledFitsDense = false; }
+        }
+        if (coupled && coupledFitsDense) {
           frames.push(coupled);
           joint += coupled.rotations;
           jointWidth = Math.max(jointWidth, coupled.width);
           continue;
         }
-        // No table fits either. Bake the rotations into the Pauli
-        // operator frame (Heisenberg push-through) and keep every
-        // rotation, provided the merged Pauli strings stay bounded.
+        // No dense table fits yet. Try baking rotations into the Pauli
+        // operator frame (Heisenberg push-through) and table-free polynomial
+        // phase folding / phaseStream with the full bit(maxBits) budget.
         const baked = tryBaked(group);
         if (baked) {
           useBaked(baked);
@@ -6415,14 +6424,14 @@ function createWidV7(kernelFactory) {
         }
         if (maxBits > 0) {
           const basePolyBudget = 4n * BigInt(Math.max(16, pending.length)) * BigInt(Math.max(16, group.ops.length));
-          const bitBudget = maxBits >= 1024 ? null : bit(maxBits);
-          const polyBudget = bitBudget === null ? null : (bitBudget > basePolyBudget ? bitBudget : basePolyBudget);
-          if (polyBudget === null || group._maxFailedPolyBudget === undefined || polyBudget > group._maxFailedPolyBudget) {
+          const bitBudget = bit(maxBits);
+          const polyBudget = bitBudget > basePolyBudget ? bitBudget : basePolyBudget;
+          if (group._maxFailedPolyBudget === undefined || polyBudget > group._maxFailedPolyBudget) {
             let polyOmitted = false;
             const pFrame = polynomialFrame(group, ref.support, polyBudget, op => {
               op.omitted = true; polyOmitted = true; return false;
             }, symbolic, true);
-            if (!polyOmitted) {
+            if (!polyOmitted && (!coupled || pFrame.work <= bit(coupled.width))) {
               frames.push(pFrame);
               polynomial += pFrame.rotations;
               fixed += pFrame.fixed;
@@ -6434,9 +6443,15 @@ function createWidV7(kernelFactory) {
               for (const d of pFrame.dirs) freeDirs.push(d);
               continue;
             }
-            if (polyBudget !== null) group._maxFailedPolyBudget = polyBudget;
+            if (polyOmitted) group._maxFailedPolyBudget = polyBudget;
             for (const op of group.ops) op.omitted = false;
           }
+        }
+        if (coupled) {
+          frames.push(coupled);
+          joint += coupled.rotations;
+          jointWidth = Math.max(jointWidth, coupled.width);
+          continue;
         }
       }
       required = Math.max(required, full.required);
@@ -6498,7 +6513,7 @@ function createWidV7(kernelFactory) {
       candidateTables, freeDirs, jointWidth, power, available};
   }
 
-  function signalProgram(circuit, maxBits, requireFull, candidateMode, prepared = null) {
+  function signalProgram(circuit, maxBits, requireFull, candidateMode, prepared = null, allowSparse = true) {
     const {ref, turns, signs, offset, summary: baseSummary, symbolic, phases, frames, tables, groups,
       candidateTables, freeDirs, jointWidth, power, available} = prepared || prepareSignals(circuit, maxBits, requireFull);
     const activeCandMode = candidateMode || "prefix";
@@ -6508,10 +6523,16 @@ function createWidV7(kernelFactory) {
       tables.every(g => (2 ** g.dirs.length) * Math.max(1,g.ops.length) <= 262144);
     // A frame starts with just index zero live. Every new index is
     // overwritten before it is read, so all frames can share one array.
-    const workspace = summary.joint ? new Float64Array(2 * (2 ** jointWidth)) : null;
+    let workspace = null;
+    if (summary.joint) {
+      if (allowSparse) {
+        try { workspace = new Float64Array(2 * (2 ** jointWidth)); } catch { workspace = null; }
+      } else {
+        workspace = new Float64Array(2 * (2 ** jointWidth));
+      }
+    }
     for (const table of tables) {
       const {dirs, ops, freq} = table;
-      if (dirs.length > 31) throw new RangeError(`Cannot allocate a ${dirs.length}-bit table (exceeds JavaScript TypedArray limit)`);
       Object.assign(table, (algebraic ? exactSignals : floatingSignals)(2 ** dirs.length, ops, freq));
       delete table.ops;
     }

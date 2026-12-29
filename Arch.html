@@ -4719,17 +4719,18 @@ function createWidV7(kernelFactory) {
     const freq = Math.max(0, retained.length - translations);
     const dirs = retained.slice(translations).concat(retained.slice(0, translations));
     const pivot = x => lowBit((x & ~support) || x);
-    const codes = new Map(dirs.map((x, i) => [pivot(x), i < 32 ? ((1 << i) >>> 0) : 2 ** i]));
+    const useBigCodes = dirs.length > 31;
+    const codes = new Map(dirs.map((x, i) => [pivot(x), useBigCodes ? bit(i) : ((1 << i) >>> 0)]));
     function locate(x, translationOnly = false) {
-      let index = 0;
+      let index = useBigCodes ? 0n : 0;
       while (x) {
         const p = pivot(x);
         if (!codes.has(p)) return -1;
         x ^= chosenBig.get(p);
-        index = (index ^ codes.get(p)) >>> 0;
+        index = useBigCodes ? (index ^ codes.get(p)) : ((index ^ codes.get(p)) >>> 0);
         if (translationOnly) x &= ~support;
       }
-      return index;
+      return useBigCodes ? Number(index) : index;
     }
     return {dirs, freq, locate, required, translations};
   }
@@ -6064,32 +6065,55 @@ function createWidV7(kernelFactory) {
   }
 
   // Project past choices onto the remaining rows of the binary phase
-  // matrix. Only use a sparse stream when the number of distinct masks
-  // stays linear in the input size. The rank check needs no amplitudes.
-  function phaseStream(edges, mask, operand) {
-    const rows = new Map(), steps = [];
-    const capacity = 8n*BigInt(Math.max(16,edges.length));
-    let work = 0n, peak = 0;
-    function insert(v) {
-      while (v) {
-        const p = lowBit(v);
-        if (!rows.has(p)) { rows.set(p,v); return; }
-        v ^= rows.get(p);
+  // matrix. Uses the caller's full work budget (uncapped when budget === null)
+  // and compares natural vs greedy minimum-frontier elimination orders.
+  function phaseStream(edges, mask, operand, budget = null) {
+    function tryOrder(order) {
+      const rows = new Map(), steps = [];
+      let rem = mask, work = 0n, peak = 0;
+      function insert(v) {
+        while (v) {
+          const p = lowBit(v);
+          if (!rows.has(p)) { rows.set(p, v); return; }
+          v ^= rows.get(p);
+        }
       }
+      for (let idx = 0; idx < order.length; ++idx) {
+        const i = order[idx], p = bit(i);
+        const stepWork = bit(rows.size);
+        if (budget !== null && (stepWork > budget || work + stepWork > budget)) return null;
+        work += stepWork;
+        rem ^= p;
+        const flip = edges[i] & rem;
+        steps.push({p, flip, a: operand(i)});
+        const old = rows.get(p);
+        if (old) { rows.delete(p); insert(old ^ p); }
+        insert(flip);
+        if (budget !== null && bit(rows.size) > budget) return null;
+        peak = Math.max(peak, rows.size);
+      }
+      return {steps, work, peak};
     }
-    for (const i of phaseIndices(mask)) {
-      const p = bit(i);
-      work += bit(rows.size);
-      mask ^= p;
-      const flip = edges[i] & mask;
-      steps.push({p, flip, a:operand(i)});
-      const old = rows.get(p);
-      if (old) { rows.delete(p); insert(old ^ p); }
-      insert(flip);
-      if (bit(rows.size) > capacity) return null;
-      peak = Math.max(peak, rows.size);
+    const natural = [...phaseIndices(mask)];
+    const direct = tryOrder(natural);
+    if (direct && direct.peak <= 12) return direct;
+    const routed = [];
+    let rem = mask, front = 0n;
+    while (rem) {
+      const pool = (front & rem) || rem;
+      let bestI = -1, bestCost = 0x7fffffff;
+      for (const cand of phaseIndices(pool)) {
+        const c = bitCount((edges[cand] & rem) & ~front);
+        if (c < bestCost) { bestCost = c; bestI = cand; if (c === 0) break; }
+      }
+      routed.push(bestI);
+      rem ^= bit(bestI);
+      front = (front | (edges[bestI] & rem)) & rem;
     }
-    return {steps, work, peak};
+    const alt = tryOrder(routed);
+    if (!direct) return alt;
+    if (!alt) return direct;
+    return alt.work < direct.work ? alt : direct;
   }
 
   // Compile a signed polynomial sum. A vertex i has two scalar weights,
@@ -6221,7 +6245,8 @@ function createWidV7(kernelFactory) {
         });
       } else {
         if (!controls && !priority) {
-          const stream = phaseStream(edges, mask, operand);
+          const streamBudget = budget === null ? null : (budget > work ? budget - work : 0n);
+          const stream = phaseStream(edges, mask, operand, streamBudget);
           if (stream) {
             node.stream = stream.steps;
             liveRank = Math.max(liveRank, stream.peak);
@@ -6436,36 +6461,43 @@ function createWidV7(kernelFactory) {
       fixed:0, core:0, depth:0, liveRank:0, work:BigInt(work), terms:byShift.size};
   }
 
-  // Zero-allocation Float64Array + Int32 SWAR bytecode compiler for numeric
-  // phase plans (including GF(2) linear phaseStream nodes up to rank 18!).
+  // Zero-allocation Float64Array + SWAR bytecode compiler for numeric
+  // phase plans (uncapped pivot bitwidth and uncapped GF(2) phaseStream rank).
   function compileFastPhasePlan(plan) {
-    const pivotBits = [], bitToPos = new Map();
+    const pivotBits = [], bitToIdx = new Map();
     let maxStreamRank = 0;
     function scan(node) {
-      if (node.parts) { for (const p of node.parts) if (!scan(p)) return false; }
+      if (node.parts) { for (const p of node.parts) scan(p); }
       else if (node.pivot) {
-        if (!bitToPos.has(node.bit)) {
-          if (pivotBits.length >= 30) return false;
-          bitToPos.set(node.bit, 1 << pivotBits.length);
+        if (!bitToIdx.has(node.bit)) {
+          bitToIdx.set(node.bit, pivotBits.length);
           pivotBits.push(node.bit);
         }
-        if (!scan(node.next)) return false;
+        scan(node.next);
       }
-      return true;
     }
-    if (!scan(plan.root)) return null;
-    const toMask32 = big => {
-      if (!big) return 0;
+    scan(plan.root);
+    const widePivots = pivotBits.length > 30;
+    const toSignMask = big => {
+      if (!big) return widePivots ? 0n : 0;
+      if (widePivots) {
+        let m = 0n;
+        for (let i = 0; i < pivotBits.length; ++i) if (big & pivotBits[i]) m |= (1n << BigInt(i));
+        return m;
+      }
       let m = 0;
       for (let i = 0; i < pivotBits.length; ++i) if (big & pivotBits[i]) m |= (1 << i);
       return m;
+    };
+    const signFlip = (mask, ch) => {
+      if (!mask) return 1;
+      return (widePivots ? signalParity(mask & ch) : (pop32(mask & ch) & 1)) ? -1 : 1;
     };
     function compileStream(streamSteps) {
       let basis = [];
       const compiled = [];
       for (const {p, flip, a} of streamSteps) {
         const r = basis.length;
-        if (r > 17) return null;
         maxStreamRank = Math.max(maxStreamRank, r);
         const nextBasis = [];
         const addSpan = v => {
@@ -6474,79 +6506,87 @@ function createWidV7(kernelFactory) {
           if (!rem) return;
           const piv = rem & -rem;
           for (const b of nextBasis) if (b.vec & piv) b.vec ^= rem;
-          nextBasis.push({piv, vec: rem, slot: 1 << nextBasis.length});
+          nextBasis.push({piv, vec: rem, slot: 2 ** nextBasis.length});
         };
         for (let q = 0; q < r; ++q) addSpan(basis[q] & ~p);
         addSpan(flip);
-        if (nextBasis.length > 17) return null;
         maxStreamRank = Math.max(maxStreamRank, nextBasis.length);
+        const wideNext = nextBasis.length > 30;
         const encodeNext = v => {
-          let rem = v, code = 0;
-          for (const b of nextBasis) if (rem & b.piv) { rem ^= b.vec; code |= b.slot; }
+          let rem = v;
+          if (wideNext) {
+            let code = 0n;
+            for (let bi = 0; bi < nextBasis.length; ++bi) {
+              const b = nextBasis[bi];
+              if (rem & b.piv) { rem ^= b.vec; code |= (1n << BigInt(bi)); }
+            }
+            return Number(code);
+          }
+          let code = 0;
+          for (let bi = 0; bi < nextBasis.length; ++bi) {
+            const b = nextBasis[bi];
+            if (rem & b.piv) { rem ^= b.vec; code |= (1 << bi); }
+          }
           return code;
         };
-        const uMap = new Int32Array(r);
-        let hasPMask = 0;
+        const uMap = new Float64Array(r);
+        let hasPMask = 0n;
         for (let q = 0; q < r; ++q) {
-          if (basis[q] & p) hasPMask |= (1 << q);
+          if (basis[q] & p) hasPMask |= (1n << BigInt(q));
           uMap[q] = encodeNext(basis[q] & ~p);
         }
         compiled.push({
-          r, nextR: nextBasis.length, uMap, hasPMask,
+          r, nextR: nextBasis.length, uMap,
+          hasPMask32: r <= 30 ? Number(hasPMask) : 0,
+          hasPMaskBig: hasPMask,
           flipCode: encodeNext(flip),
-          aIdx: a.index, aSign: toMask32(a.sign),
+          aIdx: a.index, aSign: toSignMask(a.sign),
         });
         basis = nextBasis.map(b => b.vec);
       }
       return compiled;
     }
-    let ok = true;
     function compileNode(node) {
-      if (!ok) return null;
-      const raw = new Int32Array(node.steps.length * 6);
-      for (let i = 0; i < node.steps.length; ++i) {
-        const st = node.steps[i], base = i * 6;
-        raw[base] = st.kind === "scalar" ? 0 : st.kind === "leaf" ? 1 : st.kind === "equal" ? 2 : 3;
-        raw[base + 1] = st.a.index;
-        raw[base + 2] = toMask32(st.a.sign);
-        if (st.b) {
-          raw[base + 3] = st.b.index;
-          raw[base + 4] = toMask32(st.b.sign);
-          raw[base + 5] = st.out;
-        }
-      }
-      let cStream = null;
-      if (node.stream) {
-        cStream = compileStream(node.stream);
-        if (!cStream) { ok = false; return null; }
-      }
+      const steps = node.steps.map(st => ({
+        kind: st.kind === "scalar" ? 0 : st.kind === "leaf" ? 1 : st.kind === "equal" ? 2 : 3,
+        ai: st.a.index,
+        as: toSignMask(st.a.sign),
+        bi: st.b ? st.b.index : -1,
+        bs: st.b ? toSignMask(st.b.sign) : (widePivots ? 0n : 0),
+        oi: st.b ? st.out : -1,
+      }));
+      const pivPos = node.pivot ? bitToIdx.get(node.bit) : -1;
       return {
-        raw,
-        stream: cStream,
+        steps,
+        stream: node.stream ? compileStream(node.stream) : null,
         parts: node.parts ? node.parts.map(compileNode) : null,
         pivIdx: node.pivot ? node.pivot.index : -1,
-        pivSign: node.pivot ? toMask32(node.pivot.sign) : 0,
-        pivBit: node.pivot ? bitToPos.get(node.bit) : 0,
+        pivSign: node.pivot ? toSignMask(node.pivot.sign) : (widePivots ? 0n : 0),
+        pivBit: pivPos < 0 ? (widePivots ? 0n : 0) : (widePivots ? (1n << BigInt(pivPos)) : (1 << pivPos)),
         next: node.next ? compileNode(node.next) : null,
       };
     }
     const cRoot = compileNode(plan.root);
-    if (!ok || !cRoot) return null;
     const re0 = new Float64Array(plan.size), im0 = new Float64Array(plan.size);
     const re1 = new Float64Array(plan.size), im1 = new Float64Array(plan.size);
-    const stLen = maxStreamRank > 0 ? (1 << maxStreamRank) : 1;
-    let stReA = maxStreamRank > 0 ? new Float64Array(stLen) : null;
-    let stImA = maxStreamRank > 0 ? new Float64Array(stLen) : null;
-    let stReB = maxStreamRank > 0 ? new Float64Array(stLen) : null;
-    let stImB = maxStreamRank > 0 ? new Float64Array(stLen) : null;
+    let stReA = null, stImA = null, stReB = null, stImB = null;
+    function ensureStreamBuffers() {
+      if (maxStreamRank <= 0 || stReA) return true;
+      const stLen = 2 ** maxStreamRank;
+      stReA = new Float64Array(stLen);
+      stImA = new Float64Array(stLen);
+      stReB = new Float64Array(stLen);
+      stImB = new Float64Array(stLen);
+      return true;
+    }
     let outRe = 0, outIm = 0, outExp = 0;
     function run(nd, ch) {
       let pr = 1, pi = 0, pe = 0;
-      const raw = nd.raw, len = raw.length;
-      for (let k = 0; k < len; k += 6) {
-        const kind = raw[k], ai = raw[k + 1], as = raw[k + 2];
+      const stepsList = nd.steps, len = stepsList.length;
+      for (let k = 0; k < len; ++k) {
+        const st = stepsList[k], kind = st.kind, ai = st.ai;
         const ar = re0[ai], aim = im0[ai];
-        const af = (as && (pop32(as & ch) & 1)) ? -1 : 1;
+        const af = signFlip(st.as, ch);
         const br = af * re1[ai], bim = af * im1[ai];
         if (kind === 0) {
           const sr = ar + br, si = aim + bim;
@@ -6560,9 +6600,9 @@ function createWidV7(kernelFactory) {
           }
           continue;
         }
-        const bi = raw[k + 3], bs = raw[k + 4], oi = raw[k + 5];
+        const bi = st.bi, oi = st.oi;
         const cr = re0[bi], cim = im0[bi];
-        const bf = (bs && (pop32(bs & ch) & 1)) ? -1 : 1;
+        const bf = signFlip(st.bs, ch);
         const dr = bf * re1[bi], dim = bf * im1[bi];
         if (kind === 1) {
           const spr = ar + br, spi = aim + bim, smr = ar - br, smi = aim - bim;
@@ -6577,37 +6617,65 @@ function createWidV7(kernelFactory) {
         }
       }
       if (nd.stream) {
+        ensureStreamBuffers();
         let curR = stReA, curI = stImA, nxtR = stReB, nxtI = stImB;
         curR[0] = 1; curI[0] = 0;
         let sExp = 0;
         const steps = nd.stream;
         for (let si = 0; si < steps.length; ++si) {
-          const {r, nextR, uMap, hasPMask, flipCode, aIdx, aSign} = steps[si];
-          const nSize = 1 << nextR;
+          const {r, nextR, uMap, hasPMask32, hasPMaskBig, flipCode, aIdx, aSign} = steps[si];
+          const nSize = 2 ** nextR;
           nxtR.fill(0, 0, nSize);
           nxtI.fill(0, 0, nSize);
           const ur = re0[aIdx], ui = im0[aIdx];
-          const af = (aSign && (pop32(aSign & ch) & 1)) ? -1 : 1;
+          const af = signFlip(aSign, ch);
           const vr = af * re1[aIdx], vi = af * im1[aIdx];
-          const cSize = 1 << r;
-          let restCode = 0, gray = 0;
-          for (let step = 0; step < cSize; ++step) {
-            if (step) {
-              const bitIdx = 31 - Math.clz32(step & -step);
-              gray ^= (1 << bitIdx);
-              restCode ^= uMap[bitIdx];
+          const cSize = 2 ** r;
+          if (r <= 30) {
+            let restCode = 0, gray = 0;
+            for (let step = 0; step < cSize; ++step) {
+              if (step) {
+                const bitIdx = 31 - Math.clz32(step & -step);
+                gray ^= (1 << bitIdx);
+                restCode ^= uMap[bitIdx];
+              }
+              const zr = curR[gray], zi = curI[gray];
+              if (!zr && !zi) continue;
+              nxtR[restCode] += ur * zr - ui * zi;
+              nxtI[restCode] += ur * zi + ui * zr;
+              const fc = restCode ^ flipCode;
+              if (hasPMask32 && (pop32(gray & hasPMask32) & 1)) {
+                nxtR[fc] -= vr * zr - vi * zi;
+                nxtI[fc] -= vr * zi + vi * zr;
+              } else {
+                nxtR[fc] += vr * zr - vi * zi;
+                nxtI[fc] += vr * zi + vi * zr;
+              }
             }
-            const zr = curR[gray], zi = curI[gray];
-            if (!zr && !zi) continue;
-            nxtR[restCode] += ur * zr - ui * zi;
-            nxtI[restCode] += ur * zi + ui * zr;
-            const fc = restCode ^ flipCode;
-            if (hasPMask && (pop32(gray & hasPMask) & 1)) {
-              nxtR[fc] -= vr * zr - vi * zi;
-              nxtI[fc] -= vr * zi + vi * zr;
-            } else {
-              nxtR[fc] += vr * zr - vi * zi;
-              nxtI[fc] += vr * zi + vi * zr;
+          } else {
+            let restCode = 0n, gray = 0n;
+            const flipBig = BigInt(flipCode);
+            for (let step = 0n; step < BigInt(cSize); ++step) {
+              if (step) {
+                const lb = step & -step;
+                const bitIdx = bitLength(lb) - 1;
+                gray ^= lb;
+                restCode ^= BigInt(uMap[bitIdx]);
+              }
+              const gIdx = Number(gray);
+              const zr = curR[gIdx], zi = curI[gIdx];
+              if (!zr && !zi) continue;
+              const rc = Number(restCode);
+              nxtR[rc] += ur * zr - ui * zi;
+              nxtI[rc] += ur * zi + ui * zr;
+              const fc = Number(restCode ^ flipBig);
+              if (hasPMaskBig && signalParity(gray & hasPMaskBig)) {
+                nxtR[fc] -= vr * zr - vi * zi;
+                nxtI[fc] -= vr * zi + vi * zr;
+              } else {
+                nxtR[fc] += vr * zr - vi * zi;
+                nxtI[fc] += vr * zi + vi * zr;
+              }
             }
           }
           const tmpR = curR, tmpI = curI;
@@ -6648,9 +6716,9 @@ function createWidV7(kernelFactory) {
           }
         }
       } else if (nd.pivIdx >= 0) {
-        const pi0 = nd.pivIdx, ps = nd.pivSign;
+        const pi0 = nd.pivIdx;
         const ar = re0[pi0], aim = im0[pi0];
-        const pf = (ps && (pop32(ps & ch) & 1)) ? -1 : 1;
+        const pf = signFlip(nd.pivSign, ch);
         const br = pf * re1[pi0], bim = pf * im1[pi0];
         run(nd.next, ch);
         const r0 = ar * outRe - aim * outIm, i0 = ar * outIm + aim * outRe, e0 = outExp;
@@ -6675,7 +6743,11 @@ function createWidV7(kernelFactory) {
       }
       outRe = pr; outIm = pi; outExp = pe;
     }
-    return {re0, im0, re1, im1, eval() { run(cRoot, 0); return phaseScalar(outRe, outIm, outExp); }};
+    const zeroChoice = widePivots ? 0n : 0;
+    return {
+      re0, im0, re1, im1, maxStreamRank, ensureStreamBuffers,
+      eval() { run(cRoot, zeroChoice); return phaseScalar(outRe, outIm, outExp); },
+    };
   }
 
   function sumPhaseGraph(plan, pairs, unit) {
@@ -6854,39 +6926,48 @@ function createWidV7(kernelFactory) {
       return [UNIT.add(UNIT.turn(s)), UNIT.sub(UNIT.turn(s))];
     });
     for (const {a} of substitutions) if (a) power += 2;
-    const fastMain = !symbolic ? compileFastPhasePlan(plan) : null;
+    let useFast = Boolean(!symbolic && compileFastPhasePlan(plan));
+    const fastMain = useFast ? compileFastPhasePlan(plan) : null;
+    function ensureBuffers() {
+      if (fastMain) fastMain.ensureStreamBuffers();
+    }
     function value(coords, t) {
       for (const test of checks) if (signalParity(test & t)) return symbolic ? phaseResult(NIL,0) : czero;
-      if (fastMain) {
-        const {re0, im0, re1, im1} = fastMain;
-        for (let i = 0; i < ops.length; ++i) {
-          if (!weights[i]) continue;
-          const op = ops[i], [c, s] = weights[i];
-          const k = (op.k - 1 + 2 * signalParity(op.x & coords)) & 3;
-          const v = k & 2 ? -s : s;
-          re0[i] = c; im0[i] = 0;
-          if (k & 1) { re1[i] = 0; im1[i] = v; }
-          else { re1[i] = v; im1[i] = 0; }
-        }
-        let factor = cone, signs = 0n;
-        for (const {i, p, test, a, b} of substitutions) {
-          const target = signalParity(test & t);
-          const ur = re0[i], ui = im0[i];
-          const sf = (signs & p) ? -1 : 1;
-          const vr = sf * re1[i], vi = sf * im1[i];
-          signs &= ~p;
-          if (target) signs ^= b;
-          if (!a) {
-            factor = phaseMul(factor, target ? complex(vr, vi) : complex(ur, ui));
-          } else {
-            signs ^= a & b;
-            re0[i] = (ur + vr) / 2; im0[i] = (ui + vi) / 2;
-            re1[i] = (ur - vr) / 2; im1[i] = (ui - vi) / 2;
-            if (target) signs ^= p;
+      if (useFast && fastMain) {
+        try {
+          const {re0, im0, re1, im1} = fastMain;
+          for (let i = 0; i < ops.length; ++i) {
+            if (!weights[i]) continue;
+            const op = ops[i], [c, s] = weights[i];
+            const k = (op.k - 1 + 2 * signalParity(op.x & coords)) & 3;
+            const v = k & 2 ? -s : s;
+            re0[i] = c; im0[i] = 0;
+            if (k & 1) { re1[i] = 0; im1[i] = v; }
+            else { re1[i] = v; im1[i] = 0; }
           }
+          let factor = cone, signs = 0n;
+          for (const {i, p, test, a, b} of substitutions) {
+            const target = signalParity(test & t);
+            const ur = re0[i], ui = im0[i];
+            const sf = (signs & p) ? -1 : 1;
+            const vr = sf * re1[i], vi = sf * im1[i];
+            signs &= ~p;
+            if (target) signs ^= b;
+            if (!a) {
+              factor = phaseMul(factor, target ? complex(vr, vi) : complex(ur, ui));
+            } else {
+              signs ^= a & b;
+              re0[i] = (ur + vr) / 2; im0[i] = (ui + vi) / 2;
+              re1[i] = (ur - vr) / 2; im1[i] = (ui - vi) / 2;
+              if (target) signs ^= p;
+            }
+          }
+          for (const i of phaseIndices(signs & live)) { re1[i] = -re1[i]; im1[i] = -im1[i]; }
+          return phaseValue(phaseMul(factor, fastMain.eval()));
+        } catch (err) {
+          if (!(err instanceof RangeError)) throw err;
+          useFast = false;
         }
-        for (const i of phaseIndices(signs & live)) { re1[i] = -re1[i]; im1[i] = -im1[i]; }
-        return phaseValue(phaseMul(factor, fastMain.eval()));
       }
       const pairs = new Array(plan.size);
       for (let i=0; i<ops.length; ++i) {
@@ -7244,25 +7325,28 @@ function createWidV7(kernelFactory) {
 
     const Wb = Math.max(1, (bSize + 31) >>> 5);
     const rows = new Map();
-    let live = 0, width = 0;
+    const useBigSlots = limit > 30;
+    let live = useBigSlots ? 0n : 0, width = 0;
     const prefixW = new Uint32Array(Wb);
     for (let id = 0; id < bSize; ++id) prefixW[id >>> 5] |= (1 << (id & 31)) >>> 0;
     const vScratch = new Uint32Array(W), opZWords = new Uint32Array(W);
 
-    function insertWords(vArr, output = 0n, preferred = 0) {
-      let test = 0;
+    function insertWords(vArr, output = 0n, preferred = useBigSlots ? 0n : 0) {
+      let test = useBigSlots ? 0n : 0;
       for (let w = 0; w < Wb; ++w) {
         while (vArr[w]) {
           const pBit = (w << 5) + 31 - Math.clz32(vArr[w] & -vArr[w]);
           const row = rows.get(pBit);
           if (!row) {
-            if (rows.size >= limit || rows.size >= 31) return -1;
-            const slot = (preferred || ((live + 1) & ~live)) >>> 0;
+            if (rows.size >= limit) return useBigSlots ? -1n : -1;
+            const slot = useBigSlots
+              ? (preferred || ((live + 1n) & ~live))
+              : ((preferred || ((live + 1) & ~live)) >>> 0);
             const copy = new Uint32Array(Wb);
             copy.set(vArr.subarray(0, Wb));
             rows.set(pBit, {v: copy, slot, output});
             live |= slot;
-            width = Math.max(width, 32 - Math.clz32(slot));
+            width = Math.max(width, useBigSlots ? bitLength(slot) : (32 - Math.clz32(slot)));
             return test | slot;
           }
           const rv = row.v;
@@ -7277,19 +7361,21 @@ function createWidV7(kernelFactory) {
     for (const b of _bits(translations)) {
       const qb = indexOfBit(b);
       vScratch.set(colWords.subarray(qb * W, qb * W + Wb));
-      if (insertWords(vScratch, b) < 0) return null;
+      const res = insertWords(vScratch, b);
+      if (useBigSlots ? (res < 0n) : (res < 0)) return null;
     }
     const terminal = [...rows.values()].map(({slot, output}) => ({slot, output}));
     const steps = new Array(mLen);
+    const zeroSlot = useBigSlots ? 0n : 0;
     for (let j = mLen - 1; j >= 0; --j) {
       const op = ops[j], cOff = j * W, added = stepAdded[j];
       const adw = added >= 0 ? (added >>> 5) : 0, adm = added >= 0 ? ((1 << (added & 31)) >>> 0) : 0;
-      let flip = 0;
+      let flip = zeroSlot;
       for (const row of rows.values()) {
         if (dotWords(row.v, 0, stepCode, cOff, Wb)) flip |= row.slot;
         if (added >= 0) row.v[adw] &= ~adm;
       }
-      const create = added >= 0 ? (rows.get(added)?.slot || 0) : 0;
+      const create = added >= 0 ? (rows.get(added)?.slot || zeroSlot) : zeroSlot;
       if (create) { rows.delete(added); live ^= create; }
       if (added >= 0) prefixW[adw] ^= adm;
       vScratch.fill(0, 0, Wb);
@@ -7305,11 +7391,21 @@ function createWidV7(kernelFactory) {
       }
       for (let kw = 0; kw < Wb; ++kw) vScratch[kw] &= prefixW[kw];
       const common = live, test = insertWords(vScratch, 0n, create);
-      if (test < 0) return null;
+      if (useBigSlots ? (test < 0n) : (test < 0)) return null;
       const jump = flip & common;
       const [c, s] = sincos(op.theta / 2);
-      steps[j] = {op, c, s, test, jump, free: common ^ (jump & -jump),
-        create: 2 * create, consume: 2 * (live ^ common), change: parity32(jump & test) ? -1 : 1};
+      if (useBigSlots) {
+        steps[j] = {
+          op, c, s, test: BigInt(test), jump: BigInt(jump),
+          free: BigInt(common) ^ (BigInt(jump) & -BigInt(jump)),
+          createSlot: BigInt(create), consumeSlot: BigInt(live ^ common),
+          create: 2 * Number(create), consume: 2 * Number(live ^ common),
+          change: signalParity(BigInt(jump) & BigInt(test)) ? -1 : 1,
+        };
+      } else {
+        steps[j] = {op, c, s, test, jump, free: common ^ (jump & -jump),
+          create: 2 * create, consume: 2 * (live ^ common), change: parity32(jump & test) ? -1 : 1};
+      }
     }
 
     // For each common index i, a and b are the two histories separated
@@ -7318,6 +7414,55 @@ function createWidV7(kernelFactory) {
     // the entire update fits in one array. No division by A(x) is needed.
     function value(coords, t, data) {
       if (translations && full.locate(t & translations, true) < 0) return complex(0,0);
+      if (!data || useBigSlots && width > 30) {
+        let states = new Map([[0n, [1, 0]]]);
+        for (let sj = 0; sj < steps.length; ++sj) {
+          const st = steps[sj], {op, c, s} = st;
+          const testB = BigInt(st.test), jumpB = BigInt(st.jump);
+          const createB = st.createSlot ?? BigInt(st.create / 2);
+          const consumeB = st.consumeSlot ?? BigInt(st.consume / 2);
+          const k = (op.k - 1 + 2 * signalParity(op.x & coords)) & 3;
+          const sine = k & 2 ? -s : s, re = k & 1 ? 0 : sine, im = k & 1 ? sine : 0;
+          const next = new Map();
+          const baseSeen = new Set();
+          for (const key of states.keys()) baseSeen.add(key & ~consumeB);
+          for (const i of baseSeen) {
+            if ((i ^ jumpB) < i) continue;
+            const j = i ^ jumpB;
+            const a = states.get(i) || [0, 0], d = states.get(j) || [0, 0];
+            const b = consumeB ? (states.get(i | consumeB) || [0, 0]) : [0, 0];
+            const e = consumeB ? (states.get(j | consumeB) || [0, 0]) : [0, 0];
+            const sign = signalParity(i & testB) ? -1 : 1;
+            const r = sign * re, z = sign * im;
+            const ur = st.change * (r * (d[0] - e[0]) - z * (d[1] - e[1]));
+            const ui = st.change * (r * (d[1] - e[1]) + z * (d[0] - e[0]));
+            const vr = r * (a[0] - b[0]) - z * (a[1] - b[1]);
+            const vi = r * (a[1] - b[1]) + z * (a[0] - b[0]);
+            if (createB) {
+              const u0r = c * (a[0] + b[0]), u0i = c * (a[1] + b[1]);
+              if (u0r || u0i) next.set(i, [u0r, u0i]);
+              if (j !== i) {
+                const v0r = c * (d[0] + e[0]), v0i = c * (d[1] + e[1]);
+                if (v0r || v0i) next.set(j, [v0r, v0i]);
+              }
+              if (ur || ui) next.set(i | createB, [ur, ui]);
+              if (j !== i && (vr || vi)) next.set(j | createB, [vr, vi]);
+            } else {
+              const u0r = c * (a[0] + b[0]) + ur, u0i = c * (a[1] + b[1]) + ui;
+              if (u0r || u0i) next.set(i, [u0r, u0i]);
+              if (j !== i) {
+                const v0r = c * (d[0] + e[0]) + vr, v0i = c * (d[1] + e[1]) + vi;
+                if (v0r || v0i) next.set(j, [v0r, v0i]);
+              }
+            }
+          }
+          states = next;
+        }
+        let idxB = 0n;
+        for (const {slot, output} of terminal) if (signalParity(t & output)) idxB |= BigInt(slot);
+        const out = states.get(idxB);
+        return out ? complex(out[0], out[1]) : complex(0, 0);
+      }
       data[0] = 1;
       data[1] = 0;
       for (const {op, c, s, test, jump, free, change, create, consume} of steps) {
@@ -7325,11 +7470,11 @@ function createWidV7(kernelFactory) {
         const sine = k & 2 ? -s : s, re = k & 1 ? 0 : sine, im = k & 1 ? sine : 0;
         let i = 0;
         do {
-          const u = 2*i, v = 2*(i ^ jump);
+          const u = 2*i, v = 2*(i ^ Number(jump));
           const ar = data[u], ai = data[u+1], dr = data[v], di = data[v+1];
           const br = consume ? data[u+consume] : 0, bi = consume ? data[u+consume+1] : 0;
           const er = consume ? data[v+consume] : 0, ei = consume ? data[v+consume+1] : 0;
-          const sign = parity32(i & test) ? -1 : 1;
+          const sign = (useBigSlots ? signalParity(BigInt(i) & test) : parity32(i & test)) ? -1 : 1;
           const r = sign*re, z = sign*im;
           const ur = change*(r*(dr-er) - z*(di-ei)), ui = change*(r*(di-ei) + z*(dr-er));
           const vr = r*(ar-br) - z*(ai-bi), vi = r*(ai-bi) + z*(ar-br);
@@ -7342,11 +7487,11 @@ function createWidV7(kernelFactory) {
             data[u] = c*(ar+br) + ur; data[u+1] = c*(ai+bi) + ui;
             data[v] = c*(dr+er) + vr; data[v+1] = c*(di+ei) + vi;
           }
-          i = (i-free) & free;
+          i = (i - Number(free)) & Number(free);
         } while (i);
       }
       let index = 0;
-      for (const {slot, output} of terminal) if (signalParity(t & output)) index |= slot;
+      for (const {slot, output} of terminal) if (signalParity(t & output)) index |= Number(slot);
       return complex(data[2*index], data[2*index+1]);
     }
     const transDirs = translations ? full.dirs.filter(d => d & translations) : [];
@@ -7354,7 +7499,10 @@ function createWidV7(kernelFactory) {
     function factors(ws) {
       const masks = ops.map(op => [op.x & support, 0n, op.theta * op.theta || 1]);
       for (const {output} of terminal) if (output) masks.push([0n, output, 1]);
-      const buf = ws || new Float64Array(2 * (2 ** width));
+      let buf = ws || null;
+      if (!buf) {
+        try { buf = new Float64Array(2 * (2 ** width)); } catch { buf = null; }
+      }
       return [{masks, leaves: null, subOps: ops, work: ops.length, evalLp: (coords, t) => probToLp(probability(value(coords, t, buf)))}];
     }
     return {value, candidates, transDirs, factors, width, rotations:ops.length, mask};
@@ -7469,8 +7617,7 @@ function createWidV7(kernelFactory) {
         continue;
       }
       const full = signalBasis(group.ops, ref.support, maxBits);
-      const tableCap = Math.min(maxBits, 30);
-      if (full.required > tableCap) {
+      if (full.required > maxBits || bit(full.required) > 1048576n) {
         const frame = weightedFrame(group.ops, ref.support) || singleShiftFrame(group.ops, ref.support);
         if (frame) {
           frames.push(frame);
@@ -7479,11 +7626,11 @@ function createWidV7(kernelFactory) {
         }
         let coupled;
         if (full.translations <= maxBits) {
-          coupled = jointPhaseFrame(group, ref.support, full, tableCap);
+          coupled = jointPhaseFrame(group, ref.support, full, maxBits);
           if (!coupled || coupled.width > 8) {
             order ??= [phaseOrder(n, plan, rotations), ...phaseOrdersRouted(n, plan, rotations)];
             for (const cmp of order) {
-              const targetLimit = coupled ? coupled.width - 1 : tableCap;
+              const targetLimit = coupled ? coupled.width - 1 : maxBits;
               if (targetLimit < 1) break;
               const ops = group.ops.slice().sort(cmp);
               if (ops.some((op, j) => op !== group.ops[j])) {
@@ -7496,15 +7643,22 @@ function createWidV7(kernelFactory) {
             }
           }
         }
+        let coupledFitsDense = false;
         if (coupled) {
+          try {
+            new Float64Array(2 * (2 ** coupled.width));
+            coupledFitsDense = true;
+          } catch { coupledFitsDense = false; }
+        }
+        if (coupled && coupledFitsDense) {
           frames.push(coupled);
           joint += coupled.rotations;
           jointWidth = Math.max(jointWidth, coupled.width);
           continue;
         }
-        // No table fits either. Bake the rotations into the Pauli
-        // operator frame (Heisenberg push-through) and keep every
-        // rotation, provided the merged Pauli strings stay bounded.
+        // No dense table fits yet. Try baking rotations into the Pauli
+        // operator frame (Heisenberg push-through) and table-free polynomial
+        // phase folding / phaseStream with the full bit(maxBits) budget.
         const baked = tryBaked(group);
         if (baked) {
           useBaked(baked);
@@ -7512,14 +7666,14 @@ function createWidV7(kernelFactory) {
         }
         if (maxBits > 0) {
           const basePolyBudget = 4n * BigInt(Math.max(16, pending.length)) * BigInt(Math.max(16, group.ops.length));
-          const bitBudget = maxBits >= 1024 ? null : bit(maxBits);
-          const polyBudget = bitBudget === null ? null : (bitBudget > basePolyBudget ? bitBudget : basePolyBudget);
-          if (polyBudget === null || group._maxFailedPolyBudget === undefined || polyBudget > group._maxFailedPolyBudget) {
+          const bitBudget = bit(maxBits);
+          const polyBudget = bitBudget > basePolyBudget ? bitBudget : basePolyBudget;
+          if (group._maxFailedPolyBudget === undefined || polyBudget > group._maxFailedPolyBudget) {
             let polyOmitted = false;
             const pFrame = polynomialFrame(group, ref.support, polyBudget, op => {
               op.omitted = true; polyOmitted = true; return false;
             }, symbolic, true);
-            if (!polyOmitted) {
+            if (!polyOmitted && (!coupled || pFrame.work <= bit(coupled.width))) {
               frames.push(pFrame);
               polynomial += pFrame.rotations;
               fixed += pFrame.fixed;
@@ -7531,9 +7685,15 @@ function createWidV7(kernelFactory) {
               for (const d of pFrame.dirs) freeDirs.push(d);
               continue;
             }
-            if (polyBudget !== null) group._maxFailedPolyBudget = polyBudget;
+            if (polyOmitted) group._maxFailedPolyBudget = polyBudget;
             for (const op of group.ops) op.omitted = false;
           }
+        }
+        if (coupled) {
+          frames.push(coupled);
+          joint += coupled.rotations;
+          jointWidth = Math.max(jointWidth, coupled.width);
+          continue;
         }
       }
       required = Math.max(required, full.required);
@@ -7595,7 +7755,7 @@ function createWidV7(kernelFactory) {
       candidateTables, freeDirs, jointWidth, power, available};
   }
 
-  function signalProgram(circuit, maxBits, requireFull, candidateMode, prepared = null) {
+  function signalProgram(circuit, maxBits, requireFull, candidateMode, prepared = null, allowSparse = true) {
     const {ref, turns, signs, offset, summary: baseSummary, symbolic, phases, frames, tables, groups,
       candidateTables, freeDirs, jointWidth, power, available} = prepared || prepareSignals(circuit, maxBits, requireFull);
     const activeCandMode = candidateMode || "prefix";
@@ -7605,10 +7765,16 @@ function createWidV7(kernelFactory) {
       tables.every(g => (2 ** g.dirs.length) * Math.max(1,g.ops.length) <= 262144);
     // A frame starts with just index zero live. Every new index is
     // overwritten before it is read, so all frames can share one array.
-    const workspace = summary.joint ? new Float64Array(2 * (2 ** jointWidth)) : null;
+    let workspace = null;
+    if (summary.joint) {
+      if (allowSparse) {
+        try { workspace = new Float64Array(2 * (2 ** jointWidth)); } catch { workspace = null; }
+      } else {
+        workspace = new Float64Array(2 * (2 ** jointWidth));
+      }
+    }
     for (const table of tables) {
       const {dirs, ops, freq} = table;
-      if (dirs.length > 31) throw new RangeError(`Cannot allocate a ${dirs.length}-bit table (exceeds JavaScript TypedArray limit)`);
       Object.assign(table, (algebraic ? exactSignals : floatingSignals)(2 ** dirs.length, ops, freq));
       delete table.ops;
     }
