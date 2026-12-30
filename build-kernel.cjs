@@ -9,7 +9,7 @@ const code = execFileSync("clang++", [
   "-Wl,--export=complex_stage", "-Wl,--export=integer_stage",
   "-Wl,--export=wy_get_row", "-Wl,--export=wy_set_row",
   "-Wl,--export=wy_sparse_skew", "-Wl,--export=wy_flush_panel",
-  "-Wl,--export=spinor_pfaffian", "-Wl,--strip-all",
+  "-Wl,--export=spinor_pfaffian", "-Wl,--export=joint_phase_eval", "-Wl,--strip-all",
   "kernel.cpp", "-o", "-",
 ], {cwd: __dirname});
 if (!WebAssembly.validate(code)) throw new Error("Invalid Arch WebAssembly kernel");

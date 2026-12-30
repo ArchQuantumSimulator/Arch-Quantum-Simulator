@@ -410,4 +410,71 @@ extern "C" {
     outPf[1] = pfIm;
     outPf[2] = double(scaleExp);
   }
+
+  // SIMD128 F_2 Heisenberg joint-phase butterfly evaluator:
+  // Executes all mLen parity-coupled steps in one native Wasm pass using f64x2 SIMD + hardware i32.popcnt.
+  // stepMeta layout per step j (6 x uint32): [test, jump, free, createHalf, consumeHalf, changeSign(0 => +1, 1 => -1)]
+  void joint_phase_eval(double* __restrict data,
+                        const U* __restrict stepMeta,
+                        const double* __restrict stepCos,
+                        const double* __restrict stepSinRI,
+                        int mLen) {
+    data[0] = 1.0;
+    data[1] = 0.0;
+    const v128_t zero = wasm_f64x2_splat(0.0);
+    for (int j = 0; j < mLen; ++j) {
+      const U* __restrict meta = stepMeta + j * 6;
+      const U test = meta[0];
+      const U jump = meta[1];
+      const U freeMask = meta[2];
+      const Wide createOff = Wide(meta[3]) * 2;
+      const Wide consumeOff = Wide(meta[4]) * 2;
+      const bool negChange = meta[5] != 0;
+
+      const v128_t vc = wasm_f64x2_splat(stepCos[j]);
+      const double re = stepSinRI[j * 2];
+      const double im = stepSinRI[j * 2 + 1];
+      const v128_t vPosR = wasm_f64x2_splat(re);
+      const v128_t vPosZ = wasm_f64x2_make(-im, im);
+      const v128_t vNegR = wasm_f64x2_splat(-re);
+      const v128_t vNegZ = wasm_f64x2_make(im, -im);
+
+      U i = 0;
+      do {
+        const Wide u = Wide(i) * 2;
+        const Wide v = Wide(i ^ jump) * 2;
+        const v128_t a = wasm_v128_load(data + u);
+        const v128_t d = wasm_v128_load(data + v);
+        const v128_t b = consumeOff ? wasm_v128_load(data + u + consumeOff) : zero;
+        const v128_t e = consumeOff ? wasm_v128_load(data + v + consumeOff) : zero;
+
+        const bool odd = (__builtin_popcount(i & test) & 1) != 0;
+        const v128_t vr = odd ? vNegR : vPosR;
+        const v128_t vz = odd ? vNegZ : vPosZ;
+
+        const v128_t dm = wasm_f64x2_sub(d, e);
+        const v128_t dmSwap = wasm_i64x2_shuffle(dm, dm, 1, 0);
+        v128_t uRot = wasm_f64x2_add(wasm_f64x2_mul(vr, dm), wasm_f64x2_mul(vz, dmSwap));
+        if (negChange) uRot = wasm_f64x2_neg(uRot);
+
+        const v128_t am = wasm_f64x2_sub(a, b);
+        const v128_t amSwap = wasm_i64x2_shuffle(am, am, 1, 0);
+        const v128_t vRot = wasm_f64x2_add(wasm_f64x2_mul(vr, am), wasm_f64x2_mul(vz, amSwap));
+
+        const v128_t ap = wasm_f64x2_mul(vc, wasm_f64x2_add(a, b));
+        const v128_t dp = wasm_f64x2_mul(vc, wasm_f64x2_add(d, e));
+
+        if (createOff) {
+          wasm_v128_store(data + u, ap);
+          wasm_v128_store(data + v, dp);
+          wasm_v128_store(data + u + createOff, uRot);
+          wasm_v128_store(data + v + createOff, vRot);
+        } else {
+          wasm_v128_store(data + u, wasm_f64x2_add(ap, uRot));
+          wasm_v128_store(data + v, wasm_f64x2_add(dp, vRot));
+        }
+        i = (i - freeMask) & freeMask;
+      } while (i);
+    }
+  }
 }

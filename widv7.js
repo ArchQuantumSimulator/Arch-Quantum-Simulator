@@ -21,8 +21,13 @@ function createWidV7(kernelFactory) {
     }
     const curBytes = sharedSpinorWasm.memory.buffer.byteLength;
     if (curBytes < minBytes) {
+      if (minBytes > 4294901760) return null;
       const extraPages = Math.ceil((minBytes - curBytes) / 65536);
-      sharedSpinorWasm.memory.grow(extraPages);
+      try {
+        sharedSpinorWasm.memory.grow(extraPages);
+      } catch {
+        return null;
+      }
     }
     return sharedSpinorWasm;
   }
@@ -5943,7 +5948,7 @@ function createWidV7(kernelFactory) {
       return list;
     }
     const fixed = substitutions.filter(r => !r.a).length;
-    return {value, dirs, translations, mask, factors,
+    return {value, ensureBuffers, dirs, translations, mask, factors,
       core:plan.core, depth:plan.depth, liveRank:plan.liveRank, work:plan.work,
       rotations:bitCount(live)+fixed, fixed};
   }
@@ -6166,12 +6171,56 @@ function createWidV7(kernelFactory) {
       }
     }
 
+    const canWasm = mLen > 0 && width >= 4 && width <= 27;
+    let metaBuf = null, cosBuf = null, offMeta = 0, offCos = 0, offSin = 0, offData = 0, wasmMinBytes = 0;
+    if (canWasm) {
+      metaBuf = new Uint32Array(mLen * 6);
+      cosBuf = new Float64Array(mLen);
+      for (let j = 0; j < mLen; ++j) {
+        const st = steps[j], base = j * 6;
+        metaBuf[base]     = Number(st.test) >>> 0;
+        metaBuf[base + 1] = Number(st.jump) >>> 0;
+        metaBuf[base + 2] = Number(st.free) >>> 0;
+        metaBuf[base + 3] = (st.create / 2) >>> 0;
+        metaBuf[base + 4] = (st.consume / 2) >>> 0;
+        metaBuf[base + 5] = st.change < 0 ? 1 : 0;
+        cosBuf[j] = st.c;
+      }
+      offMeta = 4096;
+      offCos  = offMeta + ((mLen * 24 + 63) & ~63);
+      offSin  = offCos  + ((mLen * 8 + 63) & ~63);
+      offData = offSin  + ((mLen * 16 + 63) & ~63);
+      wasmMinBytes = offData + 16 * (2 ** width);
+    }
+    let fallbackData = null;
+
     // For each common index i, a and b are the two histories separated
     // only by the retiring test. The cosine arm takes a+b, the sine arm
     // takes a-b and flips the new parities. Visit XOR pairs together so
     // the entire update fits in one array. No division by A(x) is needed.
     function value(coords, t, data) {
       if (translations && full.locate(t & translations, true) < 0) return complex(0,0);
+      if (canWasm && data && width <= 27) {
+        const wasm = getSpinorWasm(wasmMinBytes);
+        if (wasm && typeof wasm.joint_phase_eval === "function") {
+          const buf = wasm.memory.buffer;
+          new Uint32Array(buf, offMeta, mLen * 6).set(metaBuf);
+          new Float64Array(buf, offCos, mLen).set(cosBuf);
+          const wSin = new Float64Array(buf, offSin, mLen * 2);
+          for (let j = 0; j < mLen; ++j) {
+            const {op, s} = steps[j];
+            const k = (op.k - 1 + 2 * signalParity(op.x & coords)) & 3;
+            const sine = k & 2 ? -s : s;
+            wSin[j * 2]     = k & 1 ? 0 : sine;
+            wSin[j * 2 + 1] = k & 1 ? sine : 0;
+          }
+          wasm.joint_phase_eval(offData, offMeta, offCos, offSin, mLen);
+          let index = 0;
+          for (const {slot, output} of terminal) if (signalParity(t & output)) index |= Number(slot);
+          const wOut = new Float64Array(wasm.memory.buffer, offData + index * 16, 2);
+          return complex(wOut[0], wOut[1]);
+        }
+      }
       if (!data || useBigSlots && width > 30) {
         let states = new Map([[0n, [1, 0]]]);
         for (let sj = 0; sj < steps.length; ++sj) {
@@ -6220,6 +6269,10 @@ function createWidV7(kernelFactory) {
         for (const {slot, output} of terminal) if (signalParity(t & output)) idxB |= BigInt(slot);
         const out = states.get(idxB);
         return out ? complex(out[0], out[1]) : complex(0, 0);
+      }
+      if (data.length < 2 * (2 ** width)) {
+        fallbackData ??= new Float64Array(2 * (2 ** width));
+        data = fallbackData;
       }
       data[0] = 1;
       data[1] = 0;
@@ -6525,11 +6578,19 @@ function createWidV7(kernelFactory) {
     // overwritten before it is read, so all frames can share one array.
     let workspace = null;
     if (summary.joint) {
-      if (allowSparse) {
+      const wasmProbe = jointWidth >= 4 && jointWidth <= 27
+        ? getSpinorWasm(65536 + 16 * (2 ** jointWidth))
+        : null;
+      if (wasmProbe && typeof wasmProbe.joint_phase_eval === "function") {
+        workspace = new Float64Array(2);
+      } else if (allowSparse) {
         try { workspace = new Float64Array(2 * (2 ** jointWidth)); } catch { workspace = null; }
       } else {
         workspace = new Float64Array(2 * (2 ** jointWidth));
       }
+    }
+    if (!allowSparse) {
+      for (const frame of frames) if (frame.ensureBuffers) frame.ensureBuffers();
     }
     for (const table of tables) {
       const {dirs, ops, freq} = table;
@@ -8228,21 +8289,35 @@ function createWidV7(kernelFactory) {
       };
     }
 
-    // 2. Always check table-free polynomial folding ("pfaffian" policy, zero exponential tables) on un-inflated logical gates:
-    try {
-      const frontEnd = extractSignalFrontEnd({n, gates, start});
-      const exactSig = prepareSignals({n, gates, start}, "pfaffian", true, frontEnd);
-      if (exactSig.summary.omitted === 0) {
-        const prog = signalProgram({n, gates, start, poly: circuit.poly}, "pfaffian", false, undefined, exactSig, false);
-        const phaseInfo = Object.freeze({
-          ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: true, pfaffian: prog.summary.rotations,
-        });
-        const summary = Object.freeze({
-          ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
-        });
-        return {summary, value: prog.value, candidates: prog.candidates};
-      }
-    } catch { /* Polynomial budget exceeded -> trigger routed Spinor Pfaffian */ }
+    // 2. Always check table-free polynomial folding + uncapped SIMD128 Wasm F_2 butterfly closure
+    //    up to `cutwidthBits` (with allowSparse=false so >RAM allocations hand off cleanly to Spinor Pfaffian):
+    const frontEnd = extractSignalFrontEnd({n, gates, start});
+    const policies = cutwidthBits > 0 ? ["pfaffian", cutwidthBits] : ["pfaffian"];
+    for (const policy of policies) {
+      try {
+        const exactSig = prepareSignals({n, gates, start}, policy, true, frontEnd);
+        if (exactSig.summary.omitted === 0) {
+          const prog = signalProgram({n, gates, start, poly: circuit.poly}, policy, false, undefined, exactSig, false);
+          const phaseInfo = Object.freeze({
+            ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
+          });
+          const summary = Object.freeze({
+            ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
+          });
+          const highJoint = exactSig.jointWidth >= 15;
+          const findCandidates = (k, lookup = prog.value) => {
+            if (!highJoint) return prog.candidates(k, lookup);
+            if (exactSig.jointWidth >= 20) {
+              return signalProgram({n, gates, start}, 14, false).candidates(k);
+            }
+            const fastSeeds = signalProgram({n, gates, start}, 12, false).candidates(Math.min(32, Math.max(k, 24)));
+            const pool = [...new Set([...fastSeeds, 0n, bit(n) - 1n])];
+            return pool.map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0, k).map(r => r[1]);
+          };
+          return {summary, value: prog.value, candidates: findCandidates};
+        }
+      } catch { /* Exceeded fast SIMD128 Wasm budget -> trigger routed Spinor Pfaffian */ }
+    }
 
     // 3. Unconditionally trigger dynamic ring-routed Spinor Pfaffian across ALL bit widths:
     const dyn = routeRingDynamic(n, gates);
