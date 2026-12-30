@@ -8262,24 +8262,107 @@ function createWidV7(kernelFactory) {
 
     const workEst = BigInt(gateSteps) * BigInt(N);
     const phaseInfo = Object.freeze({
-      mode: "pfaffian", rotations: gateSteps, fixed: 0, core: N, depth: 0,
+      mode: "pfaffian", backend:"pair", rotations: gateSteps, fixed: 0, core: N, depth: 0,
       liveRank: 0, work: String(workEst), tableFree: true, pfaffian: gateSteps,
     });
     const summary = Object.freeze({
       method: "signal", closed: true, rank: n, active: 0, required: 0, maxBits: null,
       phase: phaseInfo, pfaffian: gateSteps, independent: 1, weighted: 0,
-      rotations: gateSteps, omitted: 0, estimated: false, errorBound: 0,
+      rotations: gateSteps, omitted: 0, estimated: true, errorBound: null,
     });
     return {summary, value, candidates};
   }
 
-  function forcedSpinorProgram(circuit, cutwidthBits = 26) {
-    const {n, start} = circuit;
-    const gates = cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, circuit.gates)));
+  // A qubit SWAP permutes tensor factors, without the |11> sign of a
+  // fermionic exchange. Follow the actual gates in order and move SWAPs
+  // to the output boundary, including any SWAPs written by the user.
+  function spinorWiring(n, gates) {
+    const at = Array.from({length:n}, (_, i) => i), moved = [];
+    for (const [op, qs, angle] of gates) {
+      if (op === "swap") {
+        const [a,b] = qs;
+        [at[a],at[b]] = [at[b],at[a]];
+      } else {
+        moved.push([op, qs.map(p => at[p]), angle]);
+      }
+    }
+    return {gates:moved, at};
+  }
 
-    // 1. Unconditionally trigger exact 1D / RCM-routed Spinor Pfaffian across ALL bit widths:
-    const exactRing = pfaffianRingProgram({n, gates, start}, "auto");
-    if (exactRing) return exactRing;
+  // Bit p of the returned word comes from bit order[p] of the input.
+  function spinorPermute(x, order) {
+    let out = 0n;
+    for (let p = 0; p < order.length; ++p) if (x & bit(order[p])) out |= bit(p);
+    return out;
+  }
+
+  function spinorOutput(program, at) {
+    if (at.every((q,p) => p === q)) return program;
+    const site = new Array(at.length);
+    at.forEach((q,p) => { site[q] = p; });
+    const external = x => spinorPermute(x, at);
+    return {
+      summary: program.summary,
+      value: x => program.value(spinorPermute(x, site)),
+      candidates(k, lookup) {
+        const score = lookup && (x => lookup(external(x)));
+        return program.candidates(k, score).map(external);
+      },
+    };
+  }
+
+  // A path or a cycle can be a nearest-neighbor matchgate circuit in a
+  // different wire order. Choose that order before constructing the spinor.
+  function matchgateWireOrder(n, gates) {
+    const adj = Array.from({length:n}, () => []);
+    for (const [, [a,b]] of gates) {
+      if (b === undefined || adj[a].includes(b)) continue;
+      if (adj[a].length === 2 || adj[b].length === 2) return null;
+      adj[a].push(b);
+      adj[b].push(a);
+    }
+    const used = new Uint8Array(n), order = [];
+    // Start paths at an endpoint. Any vertex works for a cycle.
+    for (const degree of [1,2,0]) {
+      for (let i = 0; i < n; ++i) {
+        if (used[i] || adj[i].length !== degree) continue;
+        let q = i;
+        while (q !== undefined) {
+          used[q] = 1;
+          order.push(q);
+          q = adj[q].find(j => !used[j]);
+        }
+      }
+    }
+    return order;
+  }
+
+  function forcedSpinorProgram(circuit, cutwidthBits = 26, requireFull = false) {
+    const {n, start} = circuit;
+    const simplify = gates => cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, gates)));
+    let gates = simplify(circuit.gates);
+    // Preserve already fused matchgates such as SWAP followed by CZ.
+    const direct = pfaffianRingProgram({n, gates, start}, "auto");
+    if (direct) return direct;
+    if (!gates.some(([op]) => op === "swap")) {
+      return spinorContraction(n, gates, start, cutwidthBits, requireFull);
+    }
+    const wiring = spinorWiring(n, gates);
+    gates = simplify(wiring.gates);
+    const reduced = pfaffianRingProgram({n, gates, start}, "auto") ||
+      spinorContraction(n, gates, start, cutwidthBits, requireFull);
+    return spinorOutput(reduced, wiring.at);
+  }
+
+  function spinorContraction(n, gates, start, cutwidthBits, requireFull) {
+    const order = matchgateWireOrder(n, gates);
+    if (order && order.some((q,p) => p !== q)) {
+      const site = new Array(n);
+      order.forEach((q,p) => { site[q] = p; });
+      const line = gates.map(([op, qs, t]) => [op, qs.map(q => site[q]), t]);
+      const exact = pfaffianRingProgram({n, gates:line, start:spinorPermute(start,order)}, "auto", {at:order});
+      if (exact) return exact;
+    }
     const paritySpinor = pfaffianRingProgram({n, gates, start}, "pfaffian", {allowInteracting: true});
     if (paritySpinor) {
       return {
@@ -8297,9 +8380,9 @@ function createWidV7(kernelFactory) {
       try {
         const exactSig = prepareSignals({n, gates, start}, policy, true, frontEnd);
         if (exactSig.summary.omitted === 0) {
-          const prog = signalProgram({n, gates, start, poly: circuit.poly}, policy, false, undefined, exactSig, false);
+          const prog = signalProgram({n, gates, start}, policy, false, undefined, exactSig, false);
           const phaseInfo = Object.freeze({
-            ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
+            ...(prog.summary.phase || {}), mode: "pfaffian", backend:"signal", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
           });
           const summary = Object.freeze({
             ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
@@ -8319,15 +8402,19 @@ function createWidV7(kernelFactory) {
       } catch { /* Exceeded fast SIMD128 Wasm budget -> trigger routed Spinor Pfaffian */ }
     }
 
-    // 3. Unconditionally trigger dynamic ring-routed Spinor Pfaffian across ALL bit widths:
+    // Try a dynamic placement before considering a truncated spinor.
     const dyn = routeRingDynamic(n, gates);
-    const exactRoutedRing = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "pfaffian", {allowInteracting: true, at: dyn.at});
-    if (exactRoutedRing) {
+    const routed = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "pfaffian",
+      {allowInteracting:true, at:dyn.at, allowEstimate:!requireFull});
+    if (routed) {
       return {
-        summary: Object.freeze({...exactRoutedRing.summary, cutwidthBits}),
-        value: exactRoutedRing.value,
-        candidates: exactRoutedRing.candidates,
+        summary: Object.freeze({...routed.summary, cutwidthBits}),
+        value: routed.value,
+        candidates: routed.candidates,
       };
+    }
+    if (requireFull) {
+      throw new RangeError(`No full Spinor contraction fit the ${cutwidthBits}-bit budget. Increase Bits or allow estimates.`);
     }
     const bp = bosonicPairPfaffianProgram(n, dyn.stream || dyn.routedGates, start, dyn.at, dyn.site);
     return {
@@ -8337,7 +8424,68 @@ function createWidV7(kernelFactory) {
     };
   }
 
-  function pfaffianRingProgram(circuit, maxBits, {allowInteracting = false, at = null} = {}) {
+  // The determinants of the even and odd parity blocks of a matchgate
+  // must agree. For arbitrary parity U, write U = exp(i theta ZZ) M.
+  // Then M and ZZ M are both matchgates.
+  function spinorParityFactor(U) {
+    const even = mgSubC(mgMulC(U[0],U[15]), mgMulC(U[3],U[12]));
+    const odd = mgSubC(mgMulC(U[5],U[10]), mgMulC(U[6],U[9]));
+    const ratio = mgDivC(even,odd);
+    const [c,s] = sincos(Math.atan2(ratio[1],ratio[0]) / 4);
+    const M = U.map((z,i) => mgMulC([c, (i < 4 || i >= 12) ? -s : s], z));
+    return {c,s,M};
+  }
+
+  // Keep the cross terms between interactions by coherently summing both
+  // branches of each exp(i theta ZZ) = cos(theta) I + i sin(theta) ZZ.
+  // Never drop a branch. If this expansion would be expensive, let the
+  // caller try the other exact contractions instead.
+  function spinorSum(circuit, plan, at) {
+    const {n} = circuit;
+    const count = plan.compiled.reduce((k, step) => k + (step[0] === "p2"), 0);
+    const terms = 2 ** count;
+    // Bound resident spinor matrices and the cost of repeated candidate reads.
+    if (terms > 64 || terms * (n*n + plan.compiled.length) > 1048576) return null;
+    const choices = plan.compiled.map(step => {
+      if (step[0] !== "p2") return null;
+      const [,a,b,U] = step, {c,s,M} = spinorParityFactor(U);
+      const ZZ = M.map((z,i) => i < 4 || i >= 12 ? z : [-z[0], -z[1]]);
+      return [
+        {gate:["m2",a,b,M], coefficient:complex(c,0)},
+        {gate:["m2",a,b,ZZ], coefficient:complex(0,s)},
+      ];
+    });
+    const states = [];
+    for (let mask = 0; mask < terms; ++mask) {
+      let j = 0, coefficient = complex(1,0);
+      const compiled = plan.compiled.map((step,i) => {
+        if (!choices[i]) return step;
+        const branch = choices[i][(mask >> j++) & 1];
+        coefficient = phaseMul(coefficient, branch.coefficient);
+        return branch.gate;
+      });
+      const state = spinorFromPlan(circuit, {...plan, compiled, hasInteracting:false}, at);
+      states.push({coefficient, state});
+    }
+    function value(x) {
+      let sum = czero;
+      for (const {coefficient, state} of states) sum = phaseAdd(sum, phaseMul(coefficient, state.rawValue(x)));
+      return scored(phaseValue(sum));
+    }
+    function candidates(k, lookup = value) {
+      // The small-ring search enumerates all words using the supplied lookup.
+      if (n <= 8) return states[0].state.candidates(k,lookup);
+      const pool = new Set();
+      for (const {state} of states) for (const x of state.candidates(k)) pool.add(x);
+      return [...pool].map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0,k).map(row => row[1]);
+    }
+    const base = states[0].state.summary;
+    const phase = Object.freeze({...base.phase, backend:"spinor-sum", terms,
+      work:String(BigInt(base.phase.work) * BigInt(terms))});
+    return {summary:Object.freeze({...base, phase}), value, candidates};
+  }
+
+  function pfaffianRingProgram(circuit, maxBits, {allowInteracting = false, allowEstimate = false, at = null} = {}) {
     if (maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" && maxBits !== "pfaffian") return null;
     const {n, gates, start} = circuit;
     if (n <= 16 && !allowInteracting) {
@@ -8346,7 +8494,14 @@ function createWidV7(kernelFactory) {
     }
     const plan = compileMatchgateRing(n, gates, allowInteracting);
     if (!plan) return null;
+    if (plan.hasInteracting) {
+      const sum = spinorSum(circuit, plan, at);
+      if (sum || !allowEstimate) return sum;
+    }
+    return spinorFromPlan(circuit, plan, at);
+  }
 
+  function spinorFromPlan({n,gates,start}, plan, at) {
     const {
       compiled, hasInteracting,
       initAt = null, finalAt = null,
@@ -8811,20 +8966,11 @@ function createWidV7(kernelFactory) {
 
       // Universal parity-conserving 2-qubit block ["p2", a, b, U4]: factor U4 = D_zz(delta) * M4
       const [, a, b, U4] = step;
-      const detE = mgSubC(mgMulC(U4[0], U4[15]), mgMulC(U4[3], U4[12]));
-      const detO = mgSubC(mgMulC(U4[5], U4[10]), mgMulC(U4[6], U4[9]));
-      const lam = mgDivC(detE, detO);
-      const delta = Math.atan2(lam[1], lam[0]);
-      const [s4, c4] = sincos(delta / 4);
-      const dInv = [[c4, -s4], [c4, s4], [c4, s4], [c4, -s4]];
-      const M4 = new Array(16);
-      for (let ro = 0; ro < 4; ++ro) {
-        for (let co = 0; co < 4; ++co) M4[ro * 4 + co] = mgMulC(dInv[ro], U4[ro * 4 + co]);
-      }
+      const {c:c4, s:s4, M:M4} = spinorParityFactor(U4);
       if (quartics.length > 0) rotateQuarticsM4(a, b, M4);
       if (!applyMatchgateStep(a, b, M4)) break;
 
-      if (Math.abs(delta) <= 1e-13) continue;
+      if (Math.abs(s4) <= 1e-14) continue;
       const diag = [[c4, s4], [c4, -s4], [c4, -s4], [c4, s4]];
       const dStay = diag[(r[a] << 1) | r[b]];
       const mA  = mgDivC(diag[((1 ^ r[a]) << 1) | r[b]], dStay);
@@ -8941,8 +9087,8 @@ function createWidV7(kernelFactory) {
       return logicalWord;
     }
 
-    function value(address) {
-      if (!alphaRe && !alphaIm) return scored(czero);
+    function rawValue(address) {
+      if (!alphaRe && !alphaIm) return czero;
       const xRingOut = logicalToRing(address);
       const xPre = xRingOut ^ termFlipMask;
       let tPhRe = 1, tPhIm = 0;
@@ -8960,7 +9106,7 @@ function createWidV7(kernelFactory) {
         const xq = Number((xPre >> BigInt(q)) & 1n);
         if (xq !== r[q]) { diff.push(q); diffMask |= bit(q); }
       }
-      if (diff.length & 1) return scored(czero);
+      if (diff.length & 1) return czero;
       let jwFlip = 0, pref = 0, ptr = 0;
       for (let q = 0; q < n && ptr < diff.length; ++q) {
         if (q === diff[ptr]) { jwFlip ^= pref; ++ptr; }
@@ -9008,13 +9154,16 @@ function createWidV7(kernelFactory) {
           }
         }
       }
-      if (!totRe && !totIm) return scored(czero);
+      if (!totRe && !totIm) return czero;
       const sgn = jwFlip ? -1 : 1;
       const baseRe = sgn * (alphaRe * totRe - alphaIm * totIm);
       const baseIm = sgn * (alphaRe * totIm + alphaIm * totRe);
       const finRe = baseRe * tPhRe - baseIm * tPhIm;
       const finIm = baseRe * tPhIm + baseIm * tPhRe;
-      return scored(phaseValue(phaseScalar(finRe, finIm, alphaExp + totExp)));
+      return phaseScalar(finRe, finIm, alphaExp + totExp);
+    }
+    function value(address) {
+      return scored(phaseValue(rawValue(address)));
     }
 
     let cachedGamma = null;
@@ -9155,13 +9304,13 @@ function createWidV7(kernelFactory) {
     const rotationsCount = gates.filter(([op]) => op !== "barrier" && op !== "id").length;
     const workEst = BigInt(compiled.length) * BigInt(n * n);
     const phaseInfo = Object.freeze({
-      mode: "pfaffian", rotations: rotationsCount, fixed: 0, core: n, depth: 0,
+      mode: "pfaffian", backend:hasInteracting ? "quartic" : "matchgate", rotations: rotationsCount, fixed: 0, core: n, depth: 0,
       liveRank: 0, work: String(workEst), tableFree: true, pfaffian: rotationsCount,
     });
     const summary = Object.freeze({
       method: "signal", closed: true, rank: n, active: 0, required: 0, maxBits: null,
       phase: phaseInfo, pfaffian: rotationsCount, independent: 1, weighted: 0,
-      rotations: rotationsCount, omitted: 0, estimated: false, errorBound: 0,
+      rotations: rotationsCount, omitted: 0, estimated: hasInteracting, errorBound: hasInteracting ? null : 0,
     });
 
     // Single canonical determinant prefix-marginal Top-16 readout directly from Gamma (independent of candidateMode!):
@@ -9291,7 +9440,7 @@ function createWidV7(kernelFactory) {
       return out;
     }
 
-    return {summary, value, candidates};
+    return {summary, value, rawValue, candidates};
   }
 
   function oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits = 26) {
@@ -9301,14 +9450,14 @@ function createWidV7(kernelFactory) {
       const {n:data, marked, iterations} = amplification;
       const base = oracleProgram(amplification, maxBits, requireFull, candidateMode, cutwidthBits), target = base.value(marked);
       const summary = Object.freeze({...base.summary, method:"amplification", data,
-        marked, iterations, ancillas:n-data, errorBound:Math.min(2, (2*iterations+1)*(base.summary.errorBound || 0))});
+        marked, iterations, ancillas:n-data, errorBound:base.summary.errorBound === null ? null : Math.min(2, (2*iterations+1)*(base.summary.errorBound || 0))});
       const value = x => x >= bit(data) ? phaseResult(NIL,0) :
         scored(groverOutput(x === marked ? target : base.value(x), target, x === marked, iterations));
       return {summary, value, candidates: k => unique([marked, ...base.candidates(k)]).slice(0,k)};
     }
     const grover = groverReader({n, hidden:0}, gates, start);
     if (grover) return {summary:grover.summary, value:grover, candidates:grover.support};
-    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit, cutwidthBits);
+    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit, cutwidthBits, requireFull);
     const pfaffian = pfaffianRingProgram(circuit, maxBits);
     if (pfaffian) return pfaffian;
     return signalProgram(circuit, maxBits, requireFull, candidateMode);

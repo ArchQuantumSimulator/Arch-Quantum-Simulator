@@ -9515,13 +9515,96 @@ function createWidV7(kernelFactory) {
     return {summary, value, candidates};
   }
 
-  function forcedSpinorProgram(circuit, cutwidthBits = 26) {
-    const {n, start} = circuit;
-    const gates = cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, circuit.gates)));
+  // A qubit SWAP permutes tensor factors, without the |11> sign of a
+  // fermionic exchange. Follow the actual gates in order and move SWAPs
+  // to the output boundary, including any SWAPs written by the user.
+  function spinorWiring(n, gates) {
+    const at = Array.from({length:n}, (_, i) => i), moved = [];
+    for (const [op, qs, angle] of gates) {
+      if (op === "swap") {
+        const [a,b] = qs;
+        [at[a],at[b]] = [at[b],at[a]];
+      } else {
+        moved.push([op, qs.map(p => at[p]), angle]);
+      }
+    }
+    return {gates:moved, at};
+  }
 
-    // 1. Unconditionally trigger exact 1D / RCM-routed Spinor Pfaffian across ALL bit widths:
-    const exactRing = pfaffianRingProgram({n, gates, start}, "auto");
-    if (exactRing) return exactRing;
+  // Bit p of the returned word comes from bit order[p] of the input.
+  function spinorPermute(x, order) {
+    let out = 0n;
+    for (let p = 0; p < order.length; ++p) if (x & bit(order[p])) out |= bit(p);
+    return out;
+  }
+
+  function spinorOutput(program, at) {
+    if (at.every((q,p) => p === q)) return program;
+    const site = new Array(at.length);
+    at.forEach((q,p) => { site[q] = p; });
+    const external = x => spinorPermute(x, at);
+    return {
+      summary: program.summary,
+      value: x => program.value(spinorPermute(x, site)),
+      candidates(k, lookup) {
+        const score = lookup && (x => lookup(external(x)));
+        return program.candidates(k, score).map(external);
+      },
+    };
+  }
+
+  // A path or a cycle can be a nearest-neighbor matchgate circuit in a
+  // different wire order. Choose that order before constructing the spinor.
+  function matchgateWireOrder(n, gates) {
+    const adj = Array.from({length:n}, () => []);
+    for (const [, [a,b]] of gates) {
+      if (b === undefined || adj[a].includes(b)) continue;
+      if (adj[a].length === 2 || adj[b].length === 2) return null;
+      adj[a].push(b);
+      adj[b].push(a);
+    }
+    const used = new Uint8Array(n), order = [];
+    // Start paths at an endpoint. Any vertex works for a cycle.
+    for (const degree of [1,2,0]) {
+      for (let i = 0; i < n; ++i) {
+        if (used[i] || adj[i].length !== degree) continue;
+        let q = i;
+        while (q !== undefined) {
+          used[q] = 1;
+          order.push(q);
+          q = adj[q].find(j => !used[j]);
+        }
+      }
+    }
+    return order;
+  }
+
+  function forcedSpinorProgram(circuit, cutwidthBits = 26, requireFull = false) {
+    const {n, start} = circuit;
+    const simplify = gates => cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, gates)));
+    let gates = simplify(circuit.gates);
+    // Preserve already fused matchgates such as SWAP followed by CZ.
+    const direct = pfaffianRingProgram({n, gates, start}, "auto");
+    if (direct) return direct;
+    if (!gates.some(([op]) => op === "swap")) {
+      return spinorContraction(n, gates, start, cutwidthBits, requireFull);
+    }
+    const wiring = spinorWiring(n, gates);
+    gates = simplify(wiring.gates);
+    const reduced = pfaffianRingProgram({n, gates, start}, "auto") ||
+      spinorContraction(n, gates, start, cutwidthBits, requireFull);
+    return spinorOutput(reduced, wiring.at);
+  }
+
+  function spinorContraction(n, gates, start, cutwidthBits, requireFull) {
+    const order = matchgateWireOrder(n, gates);
+    if (order && order.some((q,p) => p !== q)) {
+      const site = new Array(n);
+      order.forEach((q,p) => { site[q] = p; });
+      const line = gates.map(([op, qs, t]) => [op, qs.map(q => site[q]), t]);
+      const exact = pfaffianRingProgram({n, gates:line, start:spinorPermute(start,order)}, "auto", {at:order});
+      if (exact) return exact;
+    }
     const paritySpinor = pfaffianRingProgram({n, gates, start}, "pfaffian", {allowInteracting: true});
     if (paritySpinor) {
       return {
@@ -9539,7 +9622,7 @@ function createWidV7(kernelFactory) {
       try {
         const exactSig = prepareSignals({n, gates, start}, policy, true, frontEnd);
         if (exactSig.summary.omitted === 0) {
-          const prog = signalProgram({n, gates, start, poly: circuit.poly}, policy, false, undefined, exactSig, false);
+          const prog = signalProgram({n, gates, start}, policy, false, undefined, exactSig, false);
           const phaseInfo = Object.freeze({
             ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
           });
@@ -10550,7 +10633,7 @@ function createWidV7(kernelFactory) {
     }
     const grover = groverReader({n, hidden:0}, gates, start);
     if (grover) return {summary:grover.summary, value:grover, candidates:grover.support};
-    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit, cutwidthBits);
+    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit, cutwidthBits, requireFull);
     const pfaffian = pfaffianRingProgram(circuit, maxBits);
     if (pfaffian) return pfaffian;
     return signalProgram(circuit, maxBits, requireFull, candidateMode);
