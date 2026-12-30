@@ -9,10 +9,10 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
   const dialog = get("circuitDialog"), home = element.parentElement;
   const labels = {sdg: "S†", tdg: "T†", sxdg: "SX†", cu1: "U1", crz: "RZ", cp: "P", cy: "Y"};
   const palette = {
-    blue: ["#183768", "#548fff", "#d3e5ff"],
-    cyan: ["#0e405b", "#3bcdfa", "#b9f3ff"],
-    mint: ["#0d403e", "#43e3ad", "#acffe0"],
-    swap: ["#1b2d4d", "#85aaff", "#c1d9ff"],
+    blue: ["#164c3c", "#51edba", "#e4fff5"],
+    cyan: ["#203f43", "#8ddae0", "#ddfaff"],
+    mint: ["#1d302a", "#55d1a8", "#cbe0d9"],
+    swap: ["#3b3324", "#e7bd76", "#ffe4b0"],
   };
   let mode = "routed", model = null, zoom = 1, frame = 0;
   let visits = [], geometry = null;
@@ -89,9 +89,9 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         const buf = img.data;
         const bw = Math.max(1, Math.floor(dx)), bh = Math.max(1, Math.floor(dy));
         for (const [layer, , sites, , logical] of gates) {
-          const r = logical === null ? 0x4e : 0x48;
-          const g = logical === null ? 0x7a : 0xdc;
-          const b = logical === null ? 0xc2 : 0xb4;
+          const r = logical === null ? 0xe7 : 0x58;
+          const g = logical === null ? 0xbd : 0xcc;
+          const b = logical === null ? 0x76 : 0xa5;
           const px0 = Math.min(width - 1, Math.max(0, Math.floor(layer * dx)));
           const px1 = Math.min(width, px0 + bw);
           for (const site of sites) {
@@ -108,7 +108,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         ctx.putImageData(img, 0, 0);
       } else {
         for (const [layer, , sites, , logical] of gates) {
-          ctx.fillStyle = logical === null ? "#4e7ac2" : "#48dcb4";
+          ctx.fillStyle = logical === null ? "#e7bd76" : "#58cca5";
           for (const site of sites) {
             ctx.fillRect(Math.floor(layer * dx), Math.floor(site * dy),
               Math.max(1, Math.floor(dx)), Math.max(1, Math.floor(dy)));
@@ -183,16 +183,16 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
 
     for (let q = first; q <= last; ++q) {
       const cy = y(q);
-      wires += `<path d="M${left} ${cy}H${xEnd}" stroke="#324b68" stroke-width="1.25"/>`;
-      if (xEnd <= vw) wires += `<circle cx="${xEnd}" cy="${cy}" r="2.5" fill="#547697"/>`;
+      wires += `<path d="M${left} ${cy}H${xEnd}" stroke="#425851" stroke-width="1.25"/>`;
+      if (xEnd <= vw) wires += `<circle cx="${xEnd}" cy="${cy}" r="2.5" fill="#5b907e"/>`;
       const moved = mode === "routed" && entryLayer > 0;
       const logical = moved ? occupant(q, entryLayer) : q;
-      labelsSvg += `<text x="${compact ? 10 : 19}" y="${cy}" fill="#a4bddd" font-size="${compact ? 11 : 13}">q${logical}</text>`;
+      labelsSvg += `<text x="${compact ? 10 : 19}" y="${cy}" fill="#aad7c8" font-size="${compact ? 11 : 13}">q${logical}</text>`;
       if (!compact && moved) {
-        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="12" fill="#809ab9">s${q}</text>`;
+        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="12" fill="#86b3a4">s${q}</text>`;
       } else if (!compact) {
         const value = model.start[n - 1 - q];
-        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="13.5" fill="${value === "1" ? "#42eaba" : "#809ab9"}">|${value}⟩</text>`;
+        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="13.5" fill="${value === "1" ? "#54d8ac" : "#86b3a4"}">|${value}⟩</text>`;
       }
     }
 
@@ -234,7 +234,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         }
       } else if (min !== max) {
         const link = `M${x} ${y(min)}V${y(max)}`;
-        parts.push(line(link, "#091523", pen + 3), line(link, color));
+        parts.push(line(link, "#111b18", pen + 3), line(link, color));
       }
       if (name === "swap" || name === "cswap") {
         if (sites.length === 3) parts.push(dot(sites[0]));
@@ -273,7 +273,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     svg.setAttribute("width", vw);
     svg.setAttribute("height", vh);
     svg.setAttribute("aria-label", `${mode} circuit with ${n} qubits and ${depth} layers`);
-    svg.innerHTML = `<g dominant-baseline="central">${wires}${symbols}${ox ? `<rect width="${left}" height="${vh}" fill="#0a1220"/>` : ""}${labelsSvg}</g>`;
+    svg.innerHTML = `<g dominant-baseline="central">${wires}${symbols}${ox ? `<rect width="${left}" height="${vh}" fill="#101a17"/>` : ""}${labelsSvg}</g>`;
   }
 
   function redraw() {

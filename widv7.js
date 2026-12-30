@@ -605,6 +605,103 @@ function createWidV7(kernelFactory) {
     return false;
   }
 
+  // Abstract interpretation in the computational basis. Unknown (-1)
+  // includes entangled wires. Fold controls before _decompose can introduce
+  // the two Hadamards of a Toffoli. Never infer a constant from weight alone.
+  function foldBasisControls(n, gates, start) {
+    const bits = start.toString(2).padStart(n,"0");
+    const state = Int8Array.from(bits, Number).reverse();
+    let weight = state.reduce((a,b) => a+b,0), peakWeight = weight;
+    let reversible = true, changed = false;
+    const out = [];
+    function toggle(q) {
+      if (state[q] < 0) return;
+      state[q] ^= 1;
+      weight += state[q] ? 1 : -1;
+      peakWeight = Math.max(peakWeight,weight);
+    }
+    for (const gate of gates) {
+      const [op,[a,b,c],angle] = gate;
+      let next = gate;
+      switch (op) {
+        case "id": case "barrier": break;
+        case "x": toggle(a); break;
+        case "y": reversible = false; toggle(a); break;
+        case "swap": [state[a],state[b]] = [state[b],state[a]]; break;
+        case "cx": case "cy":
+          if (op === "cy") reversible = false;
+          if (state[a] === 0) next = null;
+          else if (state[a] === 1) {
+            next = [op === "cx" ? "x" : "y",[b],null];
+            toggle(b);
+          } else state[b] = -1;
+          break;
+        case "ccx":
+          if (state[a] === 0 || state[b] === 0) next = null;
+          else if (state[a] === 1 && state[b] === 1) {
+            next = ["x",[c],null];
+            toggle(c);
+          } else {
+            if (state[a] === 1 || state[b] === 1) next = ["cx",[state[a] === 1 ? b : a,c],null];
+            state[c] = -1;
+          }
+          break;
+        case "cswap":
+          if (state[a] === 0 || (state[b] >= 0 && state[b] === state[c])) next = null;
+          else if (state[a] === 1) {
+            next = ["swap",[b,c],null];
+            [state[b],state[c]] = [state[c],state[b]];
+          } else state[b] = state[c] = -1;
+          break;
+        case "ccz": case "cz": case "cp": case "cu1": {
+          reversible = false;
+          if (gate[1].some(q => state[q] === 0)) next = null;
+          else {
+            const live = gate[1].filter(q => state[q] !== 1);
+            // Keep one known-one operand when the phase is global.
+            if (!live.length) live.push(a);
+            if (live.length === 1) next = op === "cp" || op === "cu1" ?
+              ["p",live,angle] : ["z",live,null];
+            else if (live.length === 2 && op === "ccz") next = ["cz",live,null];
+          }
+          break;
+        }
+        case "crz":
+          reversible = false;
+          if (state[a] === 0) next = null;
+          if (state[a] === 1) next = ["rz",[b],angle];
+          break;
+        case "rzz":
+          reversible = false;
+          if (state[a] >= 0 || state[b] >= 0) {
+            const known = state[a] >= 0 ? a : b;
+            next = ["rz",[known === a ? b : a],state[known] ? inverseAngle(angle) : angle];
+          }
+          break;
+        case "z": case "s": case "sdg": case "t": case "tdg":
+        case "p": case "u1": case "rz":
+          reversible = false;
+          break;
+        default:
+          // H, SX, RX and RY can all introduce superposition.
+          reversible = false;
+          for (const q of gate[1]) state[q] = -1;
+      }
+      if (next !== gate) changed = true;
+      if (next) out.push(next);
+    }
+    if (!reversible) return {gates:changed ? out : gates};
+    const word = BigInt("0b"+state.reverse().join(""));
+    return {gates:out,word,peakWeight};
+  }
+
+  function basisProgram(n, {word,peakWeight}) {
+    const phase = Object.freeze({mode:"basis",backend:"basis",peakWeight});
+    const summary = Object.freeze({method:"basis",phase,rank:n,active:0,required:0,
+      maxBits:null,rotations:0,omitted:0,estimated:false,errorBound:0,totalProbability:1});
+    return {summary,value:x => scored(x === word ? cone : czero),candidates:k => k ? [word] : []};
+  }
+
   // The browser requests an optimized, annotated physical schedule.
   // The default library call retains Wid V7's desktop schedule format.
   function compile_qasm(source, start = 0n, onSchedule = null, {optimizeRouting = false} = {}) {
@@ -617,15 +714,31 @@ function createWidV7(kernelFactory) {
   }
 
   function compileGates(n, gates, start, onSchedule, optimizeRouting = false) {
+    const folded = foldBasisControls(n,gates,start);
+    // The diagram still describes the source. Polynomial paths describe
+    // the equivalent circuit specialized to this particular input.
     const reference = _layers(n, gates, {logicalOnly: optimizeRouting, annotate: optimizeRouting});
     let routed = reference;
     if (optimizeRouting && reference[1]) {
       routed = routeRing(n, gates, reference[0], reference[1]) ?? _layers(n, gates, {annotate: true});
     }
     const [depth, swaps, schedule] = routed;
-    const ring = new LayeredRing(depth, swaps, _polynomial(n, reference[2], start));
+    let poly;
+    if (folded.word !== undefined) {
+      poly = _polynomial(n, [], folded.word);
+    } else if (folded.gates === gates) {
+      poly = _polynomial(n, reference[2], start);
+    } else {
+      const logical = Array.from(_decompose(folded.gates), gate => [0,...gate]);
+      poly = _polynomial(n, logical.filter(([,op]) => op !== "barrier"), start);
+    }
+    const ring = new LayeredRing(depth, swaps, poly);
     circuits.set(ring.poly, {n, start, routedGates: null, gates: onSchedule ?
       gates.map(([op, qs, angle]) => [op, qs.slice(), angle]) : gates});
+    if (folded.word !== undefined) {
+      if (onSchedule) onSchedule(schedule, gates);
+      return ring;
+    }
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
       shortcuts.set(ring.poly, options => amplificationReader(ring.poly, amplification, options));
@@ -635,13 +748,13 @@ function createWidV7(kernelFactory) {
       else {
         // Preserve the original factors, sign numbering and routing for the
         // inspector. Both candidate selection and scoring use the same reduction.
-        const reduced = cancelInverses(n, gates);
+        const reduced = cancelInverses(n, folded.gates);
         if (ring.poly.hidden >= 64 && hasRotatedBonds(n, reduced)) bondCircuits.add(ring.poly);
-        if (reduced !== gates) {
+        if (reduced !== folded.gates) {
           const logical = _layers(n, reduced, {logicalOnly: true})[2];
           reductions.set(ring.poly, {
             poly: _polynomial(n, logical, start),
-            stats: {hidden: ring.poly.hidden, cancelledPairs: (gates.length - reduced.length) / 2},
+            stats: {hidden: ring.poly.hidden, cancelledPairs: (folded.gates.length - reduced.length) / 2},
           });
         }
       }
@@ -7345,13 +7458,195 @@ function createWidV7(kernelFactory) {
     return out;
   }
 
+  // Move terminal basis permutations and phases to readout. A gate may
+  // cross later gates on disjoint wires. Store the forward phase and both
+  // directions of the permutation so candidates and queries stay consistent.
+  function pairProgram({n, gates, start}) {
+    const mixed = new Uint8Array(n), suffix = [], core = [];
+    const ops = [..._decompose(gates)].filter(([op]) => op !== "id" && op !== "barrier");
+    let permutes = false;
+    for (let j = ops.length-1; j >= 0; --j) {
+      const [op, wires, angle] = ops[j];
+      if (wires.every(q => !mixed[q])) {
+        const t = angle == null ? 0 : signalAngle(angle);
+        const d = wires.length === 1 ? 2 : 4;
+        const matrix = d === 2 ? mgGate1(op,t) : mgGate2(op,false,t);
+        const [a,b] = wires.map(bit);
+        const masks = d === 2 ? [0n,a] : [0n,b,a,a|b];
+        const forward = [], inverse = [], phase = [];
+        let count = 0;
+        for (let i=0; i<d; ++i) for (let k=0; k<d; ++k) {
+          const z = matrix[i*d+k];
+          if (!z[0] && !z[1]) continue;
+          ++count;
+          forward[k] = inverse[i] = masks[i] ^ masks[k];
+          phase[k] = z;
+        }
+        if (count === d) {
+          permutes ||= forward.some(Boolean);
+          suffix.push({a,b,forward,inverse,phase});
+          continue;
+        }
+      }
+      core.push(ops[j]);
+      for (const q of wires) mixed[q] = 1;
+    }
+    core.reverse();
+    suffix.reverse();
+    function index(x,{a,b}) {
+      const i = (x & a) ? 1 : 0;
+      return b === undefined ? i : 2*i + ((x & b) ? 1 : 0);
+    }
+    function external(x) {
+      for (const gate of suffix) x ^= gate.forward[index(x,gate)];
+      return x;
+    }
+    function finish(x,z) {
+      let phase = [1,0];
+      for (const gate of suffix) {
+        const i = index(x,gate);
+        phase = mgMulC(phase,gate.phase[i]);
+        x ^= gate.forward[i];
+      }
+      return scored(phaseValue(phaseMul(z,complex(...phase))));
+    }
+    let program = exactPairBlocks(n,core,start,finish);
+    if (!program) {
+      const reduced = cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, core)));
+      const dyn = routeRingDynamic(n, reduced);
+      program = bosonicPairPfaffianProgram(n, dyn.stream || dyn.routedGates, start, dyn.at, dyn.site, finish);
+    }
+    const summary = Object.freeze({...program.summary,rotations:ops.length});
+    if (!permutes) return {...program,summary};
+    return {
+      summary,
+      value(x) {
+        for (let j=suffix.length-1; j>=0; --j) {
+          const gate = suffix[j];
+          x ^= gate.inverse[index(x,gate)];
+        }
+        return program.value(x);
+      },
+      candidates(k,lookup) {
+        return program.candidates(k,lookup && (x => lookup(external(x)))).map(external);
+      },
+    };
+  }
+
+  // Report probability before any corrective scaling. A missing full norm
+  // is distinct from a small probability sum over the displayed candidates.
+  function pairNorm(logMass) {
+    if (!Number.isFinite(logMass)) throw new RangeError("Bosonic Pair lost the state norm. Cannot normalize amplitudes.");
+    const totalProbability = 2**logMass;
+    const normWarning = Math.abs(Math.expm1(logMass * Math.LN2)) > 1e-6;
+    return {totalProbability,logMass,normWarning};
+  }
+
+  // Each physical pair has just two allowed occupations, 00 and 11.
+  // Keep every such amplitude in small independent components, avoiding
+  // the projection error from repeatedly closing loops in a single Pfaffian.
+  function exactPairBlocks(n, gates, start, finish) {
+    const groups = Array.from({length:n}, (_,i) => [i]);
+    for (const [, [a,b]] of gates) {
+      if (b === undefined || groups[a] === groups[b]) continue;
+      const merged = groups[a].concat(groups[b]);
+      if (merged.length > 16) return null;
+      for (const q of merged) groups[q] = merged;
+    }
+    const blocks = [...new Set(groups)];
+    const entries = blocks.reduce((sum,g) => sum + 2**g.length,0);
+    if (entries > 2**20) return null;
+    const local = new Int32Array(n);
+    const states = new Map();
+    for (const wires of blocks) {
+      const size = 2**wires.length, re = new Float64Array(size), im = new Float64Array(size);
+      const masks = wires.map(bit);
+      wires.forEach((q,i) => { local[q] = 1<<i; });
+      function index(x) {
+        let i = 0;
+        for (let k=0; k<masks.length; ++k) if (x & masks[k]) i |= 1<<k;
+        return i;
+      }
+      re[index(start)] = 1;
+      states.set(wires,{re,im,masks,index});
+    }
+    const r = new Float64Array(4), s = new Float64Array(4);
+    for (const [op,[a,b],angle] of gates) {
+      const {re,im} = states.get(groups[a]);
+      const t = angle == null ? 0 : signalAngle(angle);
+      const mat = b === undefined ? mgGate1(op,t) : mgGate2(op,false,t);
+      const offsets = b === undefined ? [0,local[a]] : [0,local[b],local[a],local[a]|local[b]];
+      const d = offsets.length, mask = offsets[d-1];
+      for (let base=0; base<re.length; ++base) {
+        if (base & mask) continue;
+        for (let i=0; i<d; ++i) {
+          r[i] = re[base | offsets[i]];
+          s[i] = im[base | offsets[i]];
+        }
+        for (let i=0; i<d; ++i) {
+          let x=0,y=0;
+          for (let j=0; j<d; ++j) {
+            const z = mat[i*d+j];
+            x += z[0]*r[j] - z[1]*s[j];
+            y += z[0]*s[j] + z[1]*r[j];
+          }
+          re[base | offsets[i]] = x;
+          im[base | offsets[i]] = y;
+        }
+      }
+    }
+    // Terminal basis permutations and phases are unitary. The full mass
+    // factors over disjoint blocks, even if the output gates entangle them.
+    let logMass = 0;
+    for (const {re,im} of states.values()) {
+      let mass = 0, correction = 0;
+      for (let j=0; j<re.length; ++j) {
+        const term = re[j]*re[j] + im[j]*im[j] - correction;
+        const sum = mass + term;
+        correction = (sum-mass)-term;
+        mass = sum;
+      }
+      logMass += Math.log2(mass);
+    }
+    const norm = pairNorm(logMass);
+    const scale = norm.normWarning ? 2**(-logMass/2) : 1;
+    function value(x) {
+      let z = complex(scale,0);
+      for (const {re,im,index} of states.values()) {
+        const i = index(x);
+        z = phaseMul(z,complex(re[i],im[i]));
+      }
+      return finish(x,z);
+    }
+    function candidates(k) {
+      let top = [[0,0n]];
+      for (const {re,im,masks} of states.values()) {
+        const rows = [];
+        for (let i=0; i<re.length; ++i) {
+          const p = Math.hypot(re[i],im[i]);
+          if (!p) continue;
+          let word = 0n;
+          for (let j=0; j<masks.length; ++j) if (i & (1<<j)) word |= masks[j];
+          rows.push([Math.log(p),word]);
+        }
+        const best = rows.sort(rowOrder).slice(0,k);
+        top = top.flatMap(([p,x]) => best.map(([q,y]) => [p+q,x|y])).sort(rowOrder).slice(0,k);
+      }
+      return top.map(([,x]) => x);
+    }
+    const phase = Object.freeze({mode:"pair",backend:"pair-exact",blocks:blocks.length,work:String(entries)});
+    const summary = Object.freeze({method:"signal",phase,rank:n,active:0,required:0,maxBits:null,
+      rotations:gates.length,omitted:0,estimated:false,errorBound:0,...norm});
+    return {value,candidates,summary};
+  }
+
   // 2n-Mode Bosonic-Pair Ring-Routed Thouless-Pfaffian Engine (`bosonicPairPfaffianProgram`):
   // Encodes each qubit q in an adjacent fermion pair (2q, 2q+1): |0>_q = |00>, |1>_q = |11>.
   // - All 1-qubit gates (H, T, S, Rx, Ry, Rz, SX, X, Y, Z) are 100% exact adjacent matchgates on (2q, 2q+1).
   // - All routing SWAPs from `routeRingDynamic` are 100% exact O(n) bosonic-pair permutations (2a,2a+1) <-> (2b,2b+1).
   // - Diagonal 2-qubit ring gates (CZ, Rzz, CP, CRz) couple pairs via in-place (N+4) -> N Grassmann Schur split-and-merge.
-  // - Every amplitude is read out via an exact complex Pfaffian with strict unit norm sum_x |A(x)|^2 === 1.
-  function bosonicPairPfaffianProgram(n, routedGates, start, at = null, site = null) {
+  // - The projected state and its sampled normalization are approximate.
+  function bosonicPairPfaffianProgram(n, routedGates, start, at, site, finish) {
     const N = 2 * n;
     const r = new Uint8Array(N);
     for (let q = 0; q < n; ++q) {
@@ -7921,101 +8216,124 @@ function createWidV7(kernelFactory) {
     }
 
     const fastScalarCache = new Map();
-    let bestNormWord = 0n, bestNormL2 = -Infinity;
-
-    // Single address-independent global physical-subspace norm calibration so sum_{x in {0,1}^n} |A(x)|^2 === 1
-    // while keeping all relative complex amplitude ratios A(x_1) / A(x_2) untouched:
-    if (alphaRe || alphaIm) {
-      if (n <= 8) {
-        let sumP = 0;
-        for (let x = 0n; x < bit(n); ++x) {
-          const z = phaseValue(rawPfaffianScalar(x));
-          sumP += Number(z.real) ** 2 + Number(z.imag) ** 2;
+    let normSamples = 0, normSpread = null;
+    let norm = {totalProbability:null, normWarning:false};
+    if (!alphaRe && !alphaIm) throw new RangeError("Bosonic Pair lost the state norm.");
+    if (n <= 18) {
+      // Sum the full projected state, not the Top 16. Scale powers of two
+      // separately so very small raw amplitudes do not underflow.
+      let peak = -Infinity, sum = 0;
+      for (let x=0; x<2**n; ++x) {
+        const z = rawPfaffianScalar(BigInt(x));
+        const m = Math.hypot(z.real,z.imag);
+        if (!m) continue;
+        const logP = 2*(Math.log2(m)+(z.exponent || 0));
+        if (logP > peak) {
+          sum *= 2**(peak-logP);
+          peak = logP;
         }
-        if (sumP > 0 && Math.abs(sumP - 1) > 1e-9) {
-          const sc = 1 / Math.sqrt(sumP);
-          alphaRe *= sc; alphaIm *= sc; normAlpha();
-        }
-      } else {
-        const alphaMag0 = Math.hypot(alphaRe, alphaIm);
-        const refL2 = alphaMag0 > 0 ? 2 * (Math.log2(alphaMag0) + alphaExp) : -Infinity;
-        let hadamardDetLog2 = 0;
-        for (let m = 0; m < N; ++m) {
-          const mN = m * N;
-          let rn = 0;
-          for (let j = 0; j < N; ++j) rn += Tre[mN + j] * Tre[mN + j] + Tim[mN + j] * Tim[mN + j];
-          if (rn > 0) hadamardDetLog2 += 0.5 * Math.log2(1 + rn);
-        }
-        const thoulessMaxLog2 = refL2 + hadamardDetLog2;
-        const NS = n > 512 ? 3 : (n > 128 ? 8 : (n > 64 ? 48 : 128));
-        let maxL2 = -1e9;
-        const l2s = [], rawSamples = [];
-        for (let s = 0; s < NS; ++s) {
-          let x = 0n;
-          for (let q = 0; q < n; ++q) {
-            if (((s * 2654435761 + q * 2246822519 + 37) >>> 14) & 1) x |= bit(q);
+        sum += 2**(logP-peak);
+      }
+      norm = pairNorm(peak+Math.log2(sum));
+      const shift = -norm.logMass/2, whole = Math.floor(shift);
+      const factor = 2**(shift-whole);
+      alphaRe *= factor; alphaIm *= factor; alphaExp += whole;
+      normAlpha();
+    } else {
+      const alphaMag0 = Math.hypot(alphaRe, alphaIm);
+      const refL2 = alphaMag0 > 0 ? 2 * (Math.log2(alphaMag0) + alphaExp) : -Infinity;
+      let hadamardDetLog2 = 0;
+      for (let m = 0; m < N; ++m) {
+        const mN = m * N;
+        let rn = 0;
+        for (let j = 0; j < N; ++j) rn += Tre[mN + j] * Tre[mN + j] + Tim[mN + j] * Tim[mN + j];
+        if (rn > 0) hadamardDetLog2 += 0.5 * Math.log2(1 + rn);
+      }
+      const thoulessMaxLog2 = refL2 + hadamardDetLog2;
+      const limit = n > 512 ? 3 : n > 128 ? 8 : 8192;
+      // Use reproducible offsets and directions for stratified samples.
+      let seed = 0x74ac95d1;
+      function nextWord() {
+        let z = seed = (seed + 0x9e3779b9) | 0;
+        z = Math.imul(z ^ (z >>> 16), 0x21f0aaad);
+        z = Math.imul(z ^ (z >>> 15), 0x735a2d97);
+        return BigInt((z ^ (z >>> 15)) >>> 0);
+      }
+      function address() {
+        let x = 0n;
+        for (let q = 0; q < n; q += 32) x = (x << 32n) | nextWord();
+        return BigInt.asUintN(n,x);
+      }
+      // Each batch spans a random affine subspace. The low bits form an
+      // identity matrix, ensuring distinct words within a batch. Balancing
+      // linear parities reduces noise on states with parity constraints.
+      const batch = n <= 128 ? 256 : 1;
+      const directions = [];
+      let offset, maxL2 = -Infinity;
+      const l2s = [], rawSamples = [];
+      for (let s = 0; s < limit; ++s) {
+        const j = s % batch;
+        if (!j) {
+          offset = address();
+          for (let b=0; (1<<b)<batch; ++b) {
+            directions[b] = (address() & ~BigInt(batch-1)) | bit(b);
           }
-          const z = rawPfaffianScalar(x);
-          rawSamples.push([x, z]);
-          const m = Math.hypot(Number(z.real), Number(z.imag));
-          if (m > 0) {
-            const l2 = 2 * (Math.log2(m) + (z.exponent || 0));
-            l2s.push(l2);
-            if (l2 > maxL2) maxL2 = l2;
-            if (l2 > bestNormL2) { bestNormL2 = l2; bestNormWord = x; }
-          }
         }
-        let corrFl = 0, corrRem = 1;
-        const rawEstLog2 = l2s.length > 0
-          ? n + maxL2 + Math.log2(l2s.reduce((acc, l2) => acc + 2 ** (l2 - maxL2), 0) / NS)
-          : refL2;
-        const totalLog2 = Math.min(thoulessMaxLog2, Math.max(rawEstLog2, maxL2, refL2));
-        if (Number.isFinite(totalLog2)) {
-          const corrLog2 = -0.5 * totalLog2;
-          if (Math.abs(corrLog2) > 1e-6) {
-            corrFl = Math.floor(corrLog2);
-            corrRem = 2 ** (corrLog2 - corrFl);
-            alphaRe *= corrRem; alphaIm *= corrRem; alphaExp += corrFl; normAlpha();
-          }
+        let x = offset;
+        for (let b=0; (1<<b)<=j; ++b) if (j & (1<<b)) x ^= directions[b];
+        const z = rawPfaffianScalar(x);
+        if (n > 128) rawSamples.push([x, z]);
+        const m = Math.hypot(Number(z.real), Number(z.imag));
+        if (m > 0) {
+          const l2 = 2 * (Math.log2(m) + (z.exponent || 0));
+          l2s.push(l2);
+          if (l2 > maxL2) maxL2 = l2;
+        } else l2s.push(-Infinity);
+        normSamples = s + 1;
+        // Compare independent batches in a common scale. This measures
+        // sampling variability, not the fidelity of the projection.
+        if (normSamples % 2048 === 0 && Number.isFinite(maxL2)) {
+          const totals = new Float64Array(normSamples/batch);
+          for (let i=0; i<normSamples; ++i) totals[Math.floor(i/batch)] += 2**(l2s[i]-maxL2);
+          const mean = totals.reduce((a,b) => a+b,0)/totals.length;
+          const dev = totals.reduce((a,b) => a+(b-mean)**2,0);
+          normSpread = Math.sqrt(dev/(totals.length*(totals.length-1)))/mean;
+          if (normSpread < 0.05) break;
         }
-        if (n > 128) {
-          for (const [x, z] of rawSamples) {
-            fastScalarCache.set(x, phaseScalar(Number(z.real) * corrRem, Number(z.imag) * corrRem, (z.exponent || 0) + corrFl));
-          }
+      }
+      let corrFl = 0, corrRem = 1;
+      const rawEstLog2 = Number.isFinite(maxL2)
+        ? n + maxL2 + Math.log2(l2s.reduce((acc, l2) => acc + 2 ** (l2 - maxL2), 0) / normSamples)
+        : refL2;
+      const totalLog2 = Math.min(thoulessMaxLog2, Math.max(rawEstLog2, maxL2, refL2));
+      if (!Number.isFinite(totalLog2)) throw new RangeError("Cannot estimate Bosonic Pair normalization.");
+      norm.estimatedLogMass = totalLog2;
+      if (Number.isFinite(totalLog2)) {
+        const corrLog2 = -0.5 * totalLog2;
+        if (Math.abs(corrLog2) > 1e-6) {
+          corrFl = Math.floor(corrLog2);
+          corrRem = 2 ** (corrLog2 - corrFl);
+          alphaRe *= corrRem; alphaIm *= corrRem; alphaExp += corrFl; normAlpha();
+        }
+      }
+      if (n > 128) {
+        for (const [x, z] of rawSamples) {
+          fastScalarCache.set(x, phaseScalar(Number(z.real) * corrRem, Number(z.imag) * corrRem, (z.exponent || 0) + corrFl));
         }
       }
     }
 
     function value(address) {
       const cached = fastScalarCache.get(address);
-      if (cached !== undefined) return scored(phaseValue(cached));
-      return scored(phaseValue(rawPfaffianScalar(address)));
+      return finish(address, cached ?? rawPfaffianScalar(address));
     }
 
-    // Single deterministic Top-16 readout from exact bosonic-pair expectations & Pfaffian climb:
+    // Top-16 search using approximate bosonic-pair expectations & Pfaffian climb:
     function candidates(k, lookup = value) {
       if (!k) return [];
-      if (n <= 8) {
-        const all = [];
-        let maxP = 0;
-        for (let x = 0n; x < bit(n); ++x) {
-          const p = probability(lookup(x));
-          const pn = Number(p);
-          if (pn > maxP) maxP = pn;
-          if (pn > 0) all.push([p, x, pn]);
-        }
-        const filtered = maxP > 0 ? all.filter(row => row[2] > 1e-28 * maxP) : all;
-        filtered.sort(rowOrder);
-        const out = filtered.slice(0, k).map(row => row[1]);
-        const last = bit(n) - 1n;
-        if (out.length < k && !out.includes(last)) out.push(last);
-        return out;
-      }
-
       if (n > 128) {
         // High-qubit (129..10000+q) 48-mode Block-Pfaffian Schur-Subspace solver:
-        // 1) Compare `refWord` (K = 0, O(1)), a greedy cross-chord bipartition `cutWord` (K ≈ n),
-        //    and the best norm-calibration sample `bestNormWord` (already cached at 0 cost):
+        // Compare the reference word with cached calibration samples.
         let refWord = 0n;
         const rowE = new Float64Array(n);
         for (let q = 0; q < n; ++q) {
@@ -8262,13 +8580,13 @@ function createWidV7(kernelFactory) {
 
     const workEst = BigInt(gateSteps) * BigInt(N);
     const phaseInfo = Object.freeze({
-      mode: "pfaffian", backend:"pair", rotations: gateSteps, fixed: 0, core: N, depth: 0,
+      mode: "pfaffian", backend:"pair", normSamples, normSpread, rotations: gateSteps, fixed: 0, core: N, depth: 0,
       liveRank: 0, work: String(workEst), tableFree: true, pfaffian: gateSteps,
     });
     const summary = Object.freeze({
       method: "signal", closed: true, rank: n, active: 0, required: 0, maxBits: null,
       phase: phaseInfo, pfaffian: gateSteps, independent: 1, weighted: 0,
-      rotations: gateSteps, omitted: 0, estimated: true, errorBound: null,
+      rotations: gateSteps, omitted: 0, estimated: true, errorBound: null, ...norm,
     });
     return {summary, value, candidates};
   }
@@ -8416,12 +8734,11 @@ function createWidV7(kernelFactory) {
     if (requireFull) {
       throw new RangeError(`No full Spinor contraction fit the ${cutwidthBits}-bit budget. Increase Bits or allow estimates.`);
     }
-    const bp = bosonicPairPfaffianProgram(n, dyn.stream || dyn.routedGates, start, dyn.at, dyn.site);
-    return {
-      summary: Object.freeze({...bp.summary, cutwidthBits}),
-      value: bp.value,
-      candidates: bp.candidates,
-    };
+    // Routing can destroy adjacency for an otherwise projectable circuit.
+    const projected = pfaffianRingProgram({n, gates, start}, "pfaffian",
+      {allowInteracting:true, allowEstimate:true});
+    if (projected) return {...projected, summary:Object.freeze({...projected.summary, cutwidthBits})};
+    throw new RangeError("No supported Spinor projection or exact contraction fits this circuit. Select Bosonic Pair explicitly for a less reliable estimate.");
   }
 
   // The determinants of the even and odd parity blocks of a matchgate
@@ -9166,6 +9483,74 @@ function createWidV7(kernelFactory) {
       return scored(phaseValue(rawValue(address)));
     }
 
+    // The projected state is alpha (1 + sum w_i Q_i) |T>, where each
+    // Q_i creates four orbitals. Wick contractions give its squared norm
+    // relative to |T> without enumerating basis states.
+    function projectedNorm(Kr, Ki, Tr, Ti) {
+      const conjugate = ([x,y]) => [x,-y];
+      function apply(R,I,q,a) {
+        const re = new Float64Array(n), im = new Float64Array(n);
+        for (let j=0; j<n; ++j) {
+          const x=q.F_r[a][j], y=q.F_i[a][j];
+          if (!x && !y) continue;
+          for (let i=0; i<n; ++i) {
+            const k=i*n+j;
+            re[i]+=R[k]*x-I[k]*y;
+            im[i]+=R[k]*y+I[k]*x;
+          }
+        }
+        return [re,im];
+      }
+      function dot(q,a,[re,im],bra) {
+        let x=0,y=0;
+        for (let i=0; i<n; ++i) {
+          const u=q.F_r[a][i], v=bra ? -q.F_i[a][i] : q.F_i[a][i];
+          x+=u*re[i]-v*im[i];
+          y+=u*im[i]+v*re[i];
+        }
+        return [x,y];
+      }
+      const pf = (R,I,d) => {
+        const [x,y,e]=complexPfaffian(R,I,d);
+        return [x*2**e,y*2**e];
+      };
+      // <c c†> = K, <c† c†> = conjugate(K T).
+      const negTi=Ti.map(x=>-x);
+      const terms=pureQ.map(q=>{
+        const R=new Float64Array(16), I=new Float64Array(16), cross=[];
+        for (let b=0; b<4; ++b) {
+          cross.push(apply(Kr,Ki,q,b));
+          const col=apply(Tr,negTi,q,b);
+          for (let a=0; a<b; ++a) [R[4*a+b],I[4*a+b]]=dot(q,a,col,false);
+        }
+        return {q,R,I,cross};
+      });
+      let norm=1;
+      const R=new Float64Array(64), I=new Float64Array(64);
+      for (let i=0; i<terms.length; ++i) {
+        const left=terms[i];
+        norm+=2*mgMulC(left.q.weight,pf(left.R,left.I,4))[0];
+        for (let j=0; j<=i; ++j) {
+          const right=terms[j];
+          // Reversing four bra operators has even parity.
+          for (let a=0; a<4; ++a) {
+            for (let b=a+1; b<4; ++b) {
+              const k=8*a+b, h=4*a+b;
+              R[k]=-left.R[h]; I[k]=left.I[h];
+              R[k+36]=right.R[h]; I[k+36]=right.I[h];
+            }
+            for (let b=0; b<4; ++b) {
+              const k=8*a+4+b;
+              [R[k],I[k]]=dot(left.q,a,right.cross[b],true);
+            }
+          }
+          const w=mgMulC(conjugate(left.q.weight),right.q.weight);
+          norm+=(i===j ? 1 : 2)*mgMulC(w,pf(R,I,8))[0];
+        }
+      }
+      return norm;
+    }
+
     let cachedGamma = null;
     function getGamma() {
       if (cachedGamma) return cachedGamma;
@@ -9186,12 +9571,14 @@ function createWidV7(kernelFactory) {
           augIm[i * W2 + j] += si;
         }
       }
+      let logDet = 0;
       for (let col = 0; col < n; ++col) {
         let piv = col, best = 0;
         for (let row = col; row < n; ++row) {
           const m = Math.hypot(augRe[row * W2 + col], augIm[row * W2 + col]);
           if (m > best) { best = m; piv = row; }
         }
+        logDet += Math.log2(best);
         if (piv !== col) {
           for (let k = 0; k < W2; ++k) {
             let t = augRe[col * W2 + k]; augRe[col * W2 + k] = augRe[piv * W2 + k]; augRe[piv * W2 + k] = t;
@@ -9234,6 +9621,19 @@ function createWidV7(kernelFactory) {
           }
         }
       }
+      if (hasInteracting && !smallProjection) {
+        // || |T> ||² = sqrt(det(I + T T†)). Keep alpha's phase.
+        const correction = pureQ.length ? projectedNorm(Kre, Kim, KTre, KTim) : 1;
+        const logScale = -logDet/4 - Math.log2(correction)/2;
+        const magnitude = Math.hypot(alphaRe, alphaIm);
+        if (!Number.isFinite(logScale) || !(magnitude > 0) || !Number.isFinite(magnitude)) {
+          throw new RangeError("Cannot normalize the projected Spinor state.");
+        }
+        alphaExp = Math.floor(logScale);
+        const scale = 2 ** (logScale - alphaExp);
+        alphaRe = alphaRe / magnitude * scale;
+        alphaIm = alphaIm / magnitude * scale;
+      }
       const Gamma = new Float64Array(W2 * W2);
       for (let p = 0; p < n; ++p) {
         const sp = r[p] ? -1 : 1;
@@ -9256,6 +9656,20 @@ function createWidV7(kernelFactory) {
       cachedGamma = Gamma;
       return Gamma;
     }
+
+    // For tiny registers with many quartics, summing all words is cheaper
+    // than evaluating every pair of quartic corrections.
+    const smallProjection = hasInteracting && n <= 8 && pureQ.length > 2 ** (n-2);
+    if (smallProjection) {
+      let mass = 0;
+      for (let x=0; x<2**n; ++x) mass += normSq(value(BigInt(x)));
+      if (!(mass > 0) || !Number.isFinite(mass)) {
+        throw new RangeError("Cannot normalize the projected Spinor state.");
+      }
+      alphaRe /= Math.sqrt(mass);
+      alphaIm /= Math.sqrt(mass);
+      normAlpha();
+    } else if (hasInteracting) getGamma();
 
     function exactSubsetLogMarginal(Gamma, qubits, bits) {
       const m = qubits.length, M = 2 * m, W2 = 2 * n;
@@ -9445,6 +9859,13 @@ function createWidV7(kernelFactory) {
 
   function oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits = 26) {
     const {n, gates, start} = circuit;
+    const folded = foldBasisControls(n,gates,start);
+    if (folded.word !== undefined) return basisProgram(n,folded);
+    if (maxBits === "pair") {
+      const program = pairProgram({...circuit,gates:folded.gates});
+      if (requireFull && program.summary.estimated) throw new RangeError("Bosonic Pair needs an estimate for this circuit.");
+      return program;
+    }
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
       const {n:data, marked, iterations} = amplification;
@@ -9457,14 +9878,14 @@ function createWidV7(kernelFactory) {
     }
     const grover = groverReader({n, hidden:0}, gates, start);
     if (grover) return {summary:grover.summary, value:grover, candidates:grover.support};
-    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit, cutwidthBits, requireFull);
+    if (maxBits === "pfaffian") return forcedSpinorProgram({...circuit,gates:folded.gates}, cutwidthBits, requireFull);
     const pfaffian = pfaffianRingProgram(circuit, maxBits);
     if (pfaffian) return pfaffian;
     return signalProgram(circuit, maxBits, requireFull, candidateMode);
   }
 
   function oracleInput(input, start, maxBits) {
-    if (maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" && maxBits !== "pfaffian" &&
+    if (maxBits !== "pair" && maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" && maxBits !== "pfaffian" &&
         (!Number.isSafeInteger(maxBits) || maxBits < 0)) {
       throw new RangeError("Expected a nonnegative integer Oracle signal bit width");
     }
@@ -9489,6 +9910,7 @@ function createWidV7(kernelFactory) {
   // there depends on all earlier flips. This gives the triangular phase
   // polynomial below without materializing a quadratic matrix.
   function oracleEquation(input, address, {start = 0n, maxBits = "auto", bitAgnostic = false, requireFull = false} = {}) {
+    if (maxBits === "pair") maxBits = "auto";
     if (bitAgnostic) maxBits = "phase";
     const circuit = oracleInput(input, start, maxBits);
     const x = checkedAddress(circuit.n, address);
@@ -9569,7 +9991,7 @@ function createWidV7(kernelFactory) {
 
   // Explicit queries can start with source alone. The simulator can
   // reuse the parsed gates of compile_qasm without reading its factors.
-  function oracleReader(input, {start = 0n, maxBits = "auto", cutwidthBits = 26, requireFull = false, bitAgnostic = false, candidateMode} = {}) {
+  function oracleReader(input, {start = 0n, maxBits = "pfaffian", cutwidthBits = 26, requireFull = false, bitAgnostic = false, candidateMode} = {}) {
     if (bitAgnostic) maxBits = "phase";
     if (candidateMode !== undefined && !CANDIDATE_MODES.has(candidateMode)) {
       throw new RangeError("Expected candidateMode to be marginal, prefix or analytic");
@@ -9591,7 +10013,9 @@ function createWidV7(kernelFactory) {
           return formatEquation(x, new Cyclotomic(...result.exact.coefficients), [], result.exact, "");
         }
         const text = formatNumber(result.real, 17) + formatNumber(result.imag, 17, true) + "i";
-        return `A(${x}) ≈ ${text}` + (summary.estimated ?
+        if (summary.method === "basis") return `A(${x}) = ${text}`;
+        if (summary.normWarning) return `A(${x}) ≈ ${text}\nNorm warning: total probability before rescaling was 2^(${summary.logMass}).`;
+        return `A(${x}) ≈ ${text}` + (summary.phase?.backend === "quartic" ? "\nSpinor projection estimate." : summary.phase?.backend === "pair" ? "\nBosonic Pair estimate." : summary.estimated ?
           `\nEstimate with ${summary.omitted} of ${summary.rotations} residual rotations omitted.` : "");
       }
       const row = Object.freeze({address:x, summary, oneShot:() => result, toString});
@@ -11537,7 +11961,7 @@ function createWidV7(kernelFactory) {
   // Source queries always use the direct Oracle. Keep the older polynomial
   // algebra API for callers that explicitly work with reduced equations.
   function amplitudeReader(poly, options = {}) {
-    if (typeof poly === "string" || options.uncontracted) return oracleReader(poly, options);
+    if (typeof poly === "string" || options.uncontracted || (circuits.has(poly) && !Object.keys(options).length)) return oracleReader(poly, options);
     const {evaluate, project} = prepareReader(poly, options);
     const reader = checkedReader(poly, evaluate);
     reader.candidates = () => project(16);

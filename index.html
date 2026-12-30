@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#080e18">
+  <meta name="theme-color" content="#0a100f">
   <meta name="description" content="An offline OpenQASM quantum simulator with a routed circuit viewer and signed Walsh polynomial readout.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Arch · Quantum Simulator</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="arch.css">
-  <script src="widv7-arch.js" defer></script>
+  <script src="widv7.js" defer></script>
   <script src="amplitude-oracle.js" defer></script>
   <script src="simulator.js" defer></script>
   <script src="circuit.js" defer></script>
@@ -59,14 +59,16 @@
         <textarea id="source" aria-label="OpenQASM source" spellcheck="false" wrap="off" autocorrect="off"
           autocomplete="off" autocapitalize="off" placeholder="Paste OpenQASM 2 or 3 here"></textarea>
       </div>
+      <div class="setup">
       <div class="basis-bar">
-        <label for="basis">Basis input</label>
+        <label for="basis">Input state</label>
         <button class="icon-btn mini" id="basisHelp" title="Input format and qubit order" aria-label="Input format and qubit order" data-icon="info"></button>
         <div class="basis-field"><span>|</span><input id="basis" value="0" placeholder="0" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="basis-note"><span>⟩</span></div>
       </div>
       <div class="oracle-settings">
-        <label for="signalBits">Oracle mode</label>
-        <select id="signalBits" autocomplete="off" title="Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+        <div class="mode-field"><label for="signalBits">Oracle mode</label>
+        <select id="signalBits" autocomplete="off" title="Bosonic Pair evaluates small blocks exactly and estimates larger connected circuits. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+          <option value="pair">Bosonic Pair</option>
           <option value="pfaffian" selected>Spinor Pfaffian</option>
           <option value="auto">Auto</option>
           <option value="phase">Phase (full sum)</option>
@@ -86,16 +88,17 @@
           <option value="25">25 bits</option>
           <option value="26">26 bits (1 GiB)</option>
         </select>
-        <label for="cutwidthBits">Bits</label>
+        </div><div class="budget-field"><label for="cutwidthBits">Bits</label>
         <input id="cutwidthBits" type="number" min="0" step="1" value="26" inputmode="numeric" autocomplete="off"
                title="User-specified cutwidth / table bit budget (any nonnegative integer; 20 bits = 16 MiB, 26 bits = 1 GiB, 28 bits = 4 GiB)">
-        <label for="candidateMode">Top 16</label>
+        </div><div class="rank-field"><label for="candidateMode">Top 16</label>
         <select id="candidateMode" autocomplete="off" disabled title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
           <option value="prefix" selected>Sequential prefix mass</option>
           <option value="marginal">Marginalize u → z</option>
           <option value="analytic">Analytic F₂ polarity</option>
         </select>
-        <label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" autocomplete="off" disabled>Allow estimates</label>
+        </div><label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" autocomplete="off" disabled>Allow estimates</label>
+      </div>
       </div>
     </section>
     <div id="split" role="separator" aria-label="Editor width" tabindex="0" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="56" aria-valuenow="33"></div>
@@ -125,7 +128,7 @@
           <span id="layerRange"></span>
           <div id="routeMap" role="slider" tabindex="0" aria-label="First visible ring layer"
                aria-controls="diagramScroll" aria-valuemin="1"
-               title="Click or drag to explore the ring. Blue shows routing swaps and green shows circuit gates.">
+               title="Click or drag to explore the ring. Gold shows routing swaps and mint shows circuit gates.">
             <canvas aria-hidden="true"></canvas><span id="mapWindow"></span>
           </div>
         </div>
@@ -157,7 +160,16 @@
               <span id="scoreText"></span>
               <button class="button compact" id="allOracle"><span data-icon="target"></span>Amplitude oracle</button>
             </div>
-            <div class="scroll-table">
+            <div id="ampTools" hidden>
+              <div class="bar-key"><span>Real</span><span>Imaginary</span></div>
+              <div class="segments" aria-label="Amplitude display" role="group">
+                <button data-display="table" aria-pressed="true">Table</button>
+                <button data-display="components" aria-pressed="false">Components</button>
+                <button data-display="magnitude" aria-pressed="false">Magnitude</button>
+              </div>
+            </div>
+            <div id="ampPlot" hidden></div>
+            <div class="scroll-table" id="ampTable">
               <table aria-label="Amplitude candidates">
                 <thead><tr><th>Address</th><th>Basis state</th><th id="ampHeading">Amplitude</th><th id="probabilityHeading">Probability</th></tr></thead>
                 <tbody id="ampRows"></tbody>
@@ -273,17 +285,20 @@
       <h3>Gates and measurements</h3>
       <p id="gateList"></p>
       <p>Use radians or multiples of π, such as <code>ry(-pi/4)</code>. Terminal measurements describe readout. Arch displays the amplitudes before measurement.</p>
-      <h3>Basis input</h3>
+      <h3>Input state</h3>
       <p id="basis-note">Start with an unsigned address in decimal, binary (<code>0b101</code>), hexadecimal (<code>0x5</code>) or octal (<code>0o5</code>). Qubit 0 is the rightmost bit.</p>
       <h3>Circuit and results</h3>
       <p>Logical shows the original gates. Routed schedules independent gates in parallel on the ring and reuses placements until a barrier or the end. Depth counts ring layers. Swaps counts only the moves the router inserts.</p>
-      <p>Arrows at the top and bottom connect the ends of the ring. Hover over a gate to see its logical qubits and physical sites. For long routes, click or drag the overview to move across layers and sites. Blue marks routing swaps and green marks circuit gates.</p>
-      <p>Amplitudes shows up to 16 candidate addresses. Click a row to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
+      <p>Arrows at the top and bottom connect the ends of the ring. Hover over a gate to see its logical qubits and physical sites. For long routes, click or drag the overview to move across layers and sites. Gold marks routing swaps and mint marks circuit gates.</p>
+      <p>Amplitudes shows up to 16 candidate addresses. Select a row or bar to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
+      <p>In the table, mint bars show real components and gold bars show imaginary components. Negative values extend left of zero. Components plots both parts around zero, and Magnitude plots |A|. Amplitude bars share a scale set by the largest displayed magnitude. Probability is |A|².</p>
+      <p>Arch folds known input bits into controlled gates before forming hidden signs. The circuit diagram retains the original gates. Reversible X, CX and CCX circuits on a basis input have a single output with probability 1.</p>
+      <p>Bosonic Pair checks the full probability sum for independent exact blocks and for projections through 18 qubits. A norm warning indicates a deviation above 0.000001 before rescaling. Larger projections use sampled normalization. A small sum for the displayed addresses alone cannot establish lost probability.</p>
       <h3>Amplitude oracle</h3>
       <p>Choose Oracle to query up to 16 addresses, even before running a simulation. Arch prepares one reader from the original gates and shares its values with the inspector and simulation.</p>
-      <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. An estimate means some rotations were approximated. Its phase and probability can differ substantially from those of the input circuit.</p>
+      <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. Estimates can come from projection, sampling or omitted rotations. Its phase and probability can differ substantially from those of the input circuit.</p>
       <p>Arch verifies Grover gates and scratch cleanup before using a closed form. Stop keeps any completed values.</p>
-      <p>When the batch finishes, candidates appear in descending probability order. The oracle keeps the original query index when sorting. The bounded search can miss a global peak. The bars are relative to the largest listed probability. Decimal values are subject to floating-point rounding.</p>
+      <p>When the batch finishes, candidates appear in descending probability order. The oracle keeps the original query index when sorting. The bounded search can miss a global peak. Probability bars are relative to the largest listed probability. Decimal values are subject to floating-point rounding.</p>
       <p>Positions shows the first 16 factors in storage order. Polynomial shows the complete expression. Copy or download the selected view to keep full precision.</p>
       <h3>Keyboard shortcuts</h3>
       <dl class="shortcuts">

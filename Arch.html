@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#080e18">
+  <meta name="theme-color" content="#0a100f">
   <meta name="description" content="An offline OpenQASM quantum simulator with a routed circuit viewer and signed Walsh polynomial readout.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Arch · Quantum Simulator</title>
-  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImFyYyIgeDE9IjMiIHkxPSIzOSIgeDI9IjQwIiB5Mj0iMTAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agc3RvcC1jb2xvcj0iIzQwN2VmZiIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ii40OSIgc3RvcC1jb2xvcj0iIzIxY2ZmZiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzOWVmYjMiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxwYXRoIGQ9Ik0zIDM5QzkgMzkgMTAgOCAyNCA4czE1IDMxIDIxIDMxIiBzdHJva2U9InVybCgjYXJjKSIgc3Ryb2tlLXdpZHRoPSI1LjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xNCAzOWM0LTMgNS0xNyAxMC0xN3M2IDE0IDEwIDE3IiBzdHJva2U9InVybCgjYXJjKSIgc3Ryb2tlLXdpZHRoPSI0LjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjI0IiBjeT0iMzgiIHI9IjMuMSIgZmlsbD0iIzQwZWFiYSIvPgo8L3N2Zz4K" type="image/svg+xml">
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImFyYyIgeDE9IjMiIHkxPSIzOSIgeDI9IjQwIiB5Mj0iMTAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agc3RvcC1jb2xvcj0iIzU1ZWFiOCIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ii40OSIgc3RvcC1jb2xvcj0iIzM5ZTdhZCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM0ZGRiYWMiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxwYXRoIGQ9Ik0zIDM5QzkgMzkgMTAgOCAyNCA4czE1IDMxIDIxIDMxIiBzdHJva2U9InVybCgjYXJjKSIgc3Ryb2tlLXdpZHRoPSI1LjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xNCAzOWM0LTMgNS0xNyAxMC0xN3M2IDE0IDEwIDE3IiBzdHJva2U9InVybCgjYXJjKSIgc3Ryb2tlLXdpZHRoPSI0LjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjI0IiBjeT0iMzgiIHI9IjMuMSIgZmlsbD0iIzUzZDdhYiIvPgo8L3N2Zz4K" type="image/svg+xml">
   <style>
 /*
 Copyright (c) 2016, The Inter Project Authors (https://github.com/rsms/inter)
@@ -122,17 +122,17 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 }
 :root {
   color-scheme: dark;
-  --base: #070c15;
-  --panel: #0e1726;
-  --recess: #0a1220;
-  --head: #0f192a;
-  --line: #223148;
-  --subline: #1c2a3d;
-  --text: #e5effd;
-  --medium: #a7b9cf;
-  --muted: #8499b5;
-  --blue: #629bff;
-  --cyan: #4ed9fd;
+  --base: #0b110f;
+  --panel: #151f1c;
+  --recess: #101a17;
+  --head: #17221e;
+  --line: #2d3d38;
+  --subline: #26332f;
+  --text: #eef4f2;
+  --medium: #abcbc0;
+  --muted: #89b0a3;
+  --blue: #73eec5;
+  --cyan: #61eabc;
   --mint: hsl(160 80% 60%);
   --warn: #ff9b91;
   --sans: "Arch Sans", "Inter", system-ui, sans-serif;
@@ -148,7 +148,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
-* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #354963 transparent; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #42564f transparent; }
 [hidden] { display: none !important; }
 body, h1, h2, h3, p, pre, dl, dd, form { margin: 0; }
 body {
@@ -159,7 +159,7 @@ body {
   height: 100dvh;
   min-width: 300px;
   min-height: 610px;
-  background: radial-gradient(85% 65% at 38% 0%, #0c192a 0%, transparent 78%), var(--base);
+  background: radial-gradient(85% 65% at 38% 0%, #15211d 0%, transparent 78%), var(--base);
   -webkit-font-smoothing: antialiased;
 }
 button, input, textarea { color: inherit; font: inherit; }
@@ -186,21 +186,21 @@ button:focus-visible, [tabindex]:focus-visible, input:focus-visible, select:focu
 button:hover:not(:disabled) { color: var(--text); }
 button:active:not(:disabled) { filter: brightness(.9); }
 input {
-  border: 1px solid #30415b;
+  border: 1px solid #3c4f49;
   border-radius: 7px;
-  background: #080f1c;
+  background: #0e1613;
   font-family: var(--mono);
   font-size: 15px;
   padding: 8px 12px;
   min-width: 0;
 }
-::selection { background: #245482; color: #f7ffff; }
+::selection { background: #3f675a; color: #fafcfb; }
 [data-icon] { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .icon { width: 18px; height: 18px; stroke-width: 1.7; flex-shrink: 0; }
 .icon-btn { width: 34px; height: 34px; color: var(--medium); }
 .icon-btn.mini { width: 28px; height: 28px; }
 .mini .icon { width: 16px; height: 16px; }
-.icon-btn:not(:disabled):hover { color: var(--cyan); background: #203047; }
+.icon-btn:not(:disabled):hover { color: var(--cyan); background: #2b3c36; }
 .button {
   height: 40px;
   padding: 0 16px;
@@ -209,22 +209,22 @@ input {
   letter-spacing: -.008em;
 }
 .secondary, .compact {
-  background-color: #142035;
-  border: 1px solid #2a3d59;
+  background-color: #1e2b27;
+  border: 1px solid #384b45;
   box-shadow: inset 0 1px 0 #ffffff06;
-  color: #d8e6f8;
+  color: #e2eeea;
 }
 .secondary:hover:not(:disabled), .compact:hover:not(:disabled), .compact[aria-expanded="true"] {
-  border-color: #456285;
-  background-color: #1b2b42;
+  border-color: #4c7e6d;
+  background-color: #263731;
 }
 .primary {
   background: var(--mint);
-  color: #021d1a;
-  box-shadow: inset 0 1px 0 #ffffff40, 0 2px 16px #18db9620;
+  color: #0c1311;
+  box-shadow: inset 0 1px 0 #ffffff40, 0 2px 16px #2dc69320;
   font-weight: 680;
 }
-.primary:hover:not(:disabled) { color: #021710; background: #66f4ca; box-shadow: 0 2px 18px #28eeb532; }
+.primary:hover:not(:disabled) { color: #09100e; background: #76e4bf; box-shadow: 0 2px 18px #3ed8a532; }
 .primary .icon { width: 16px; height: 16px; }
 .primary.stop { background: #ffc7ac; box-shadow: none; }
 .primary.stop:hover { background: #ffdaac; }
@@ -232,20 +232,20 @@ input {
 .compact .icon { width: 15px; height: 15px; }
 .compact [data-icon="down"] .icon { width: 13px; height: 13px; }
 kbd {
-  background: #192739;
-  border: 1px solid #31415a;
+  background: #22302b;
+  border: 1px solid #3d4e48;
   border-radius: 4px;
   font: 12px/1.4 var(--mono);
-  color: #b7c9df;
+  color: #c3d3ce;
   padding: 2px 5px;
 }
 .primary kbd {
   display: inline-flex;
   font: 560 11px/1.5 var(--sans);
   margin: 0 -5px 0 4px;
-  color: #0c5241;
-  background: #073b2f17;
-  border-color: #00372424;
+  color: #233b33;
+  background: #19292417;
+  border-color: #15221e24;
   padding: 1px 5px;
 }
 
@@ -254,12 +254,12 @@ kbd {
 .masthead { justify-content: space-between; gap: 32px; padding: 0 var(--page); }
 .identity { flex-shrink: 0; gap: 11px; }
 .identity img { display: block; width: 42px; height: 42px; }
-h1 { color: #f2f7ff; font-size: 29px; line-height: 1; font-weight: 690; letter-spacing: -.045em; }
+h1 { color: #f7faf9; font-size: 29px; line-height: 1; font-weight: 690; letter-spacing: -.045em; }
 .product {
   font-size: 14px;
-  color: #9fb2cd;
+  color: #a4c8bc;
   font-weight: 480;
-  border-left: 1px solid #304059;
+  border-left: 1px solid #3c4d47;
   margin-left: 6px;
   padding-left: 17px;
   line-height: 22px;
@@ -286,7 +286,7 @@ h1 { color: #f2f7ff; font-size: 29px; line-height: 1; font-weight: 690; letter-s
   display: block;
   height: 30px;
   width: 3px;
-  background: #2c405b;
+  background: #3a4d47;
   position: absolute;
   top: calc(50% - 15px);
   left: calc(50% - 1.5px);
@@ -323,22 +323,22 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   right: 0;
   width: 245px;
   padding: 6px;
-  background: #111e30;
+  background: #1a2723;
   border-radius: 10px;
-  border: 1px solid #30435f;
+  border: 1px solid #3e514b;
   box-shadow: 0 16px 60px #0009;
 }
 .menu button { padding: 11px 10px; width: 100%; justify-content: space-between; color: var(--text); font-size: 13px; }
-.menu button small { font-size: 11.5px; color: #91a7c0; }
-.menu button:hover, .menu button:focus { background: #1d304b; }
+.menu button small { font-size: 11.5px; color: #96bbaf; }
+.menu button:hover, .menu button:focus { background: #2a3e37; }
 .menu button[aria-current="true"] { color: var(--mint); }
 .file-bar {
   padding: 0 13px 0 20px;
   height: 40px;
   gap: 9px;
   font: 12.5px var(--mono);
-  color: #a7bed8;
-  background-color: #0d1625;
+  color: #acd3c6;
+  background-color: #141e1b;
   border-bottom: 1px solid var(--subline);
 }
 .file-bar > [data-icon="file"] .icon { color: var(--blue); width: 15px; height: 15px; }
@@ -385,7 +385,7 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   padding-right: 19px;
   top: var(--top);
   left: 0;
-  color: #576f8c;
+  color: #5d8678;
   font-size: 12.5px;
   text-align: right;
   background: var(--recess);
@@ -399,7 +399,7 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   overflow: auto;
   border-radius: 0;
 }
-#highlight { color: #d0dff5; overflow: hidden; }
+#highlight { color: #dbeae5; overflow: hidden; }
 #source {
   z-index: 2;
   display: block;
@@ -411,20 +411,20 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   -webkit-text-fill-color: transparent;
 }
 #source::placeholder { color: var(--muted); -webkit-text-fill-color: var(--muted); }
-#source::selection { color: transparent; background-color: #4289dc55; }
-#lineFocus { position: absolute; inset: 0 0 auto; height: var(--lh); background: #182940a0; }
-.keyword { color: #789fff; }
-.operand { color: #6cdefc; }
+#source::selection { color: transparent; background-color: #53cba355; }
+#lineFocus { position: absolute; inset: 0 0 auto; height: var(--lh); background: #24342fa0; }
+.keyword { color: #87f0cd; }
+.operand { color: #7cecc7; }
 .numeric { color: var(--mint); }
-.literal { color: #9debd1; }
-.comment { color: #728da9; }
-.math { color: #98baff; }
+.literal { color: #a6e2ce; }
+.comment { color: #78a395; }
+.math { color: #bfd8d0; }
 .basis-bar {
   min-height: 68px;
   padding: 0 18px;
   border-top: 1px solid var(--line);
 }
-.basis-bar label { font-size: 13px; color: #d7e4f5; font-weight: 530; }
+.basis-bar label { font-size: 13px; color: #e0ece8; font-weight: 530; }
 #basisHelp { color: var(--muted); margin-right: 10px; }
 #basisHelp .icon { width: 15px; height: 15px; }
 .basis-field {
@@ -434,15 +434,15 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   max-width: 74%;
   flex: 1;
   gap: 9px;
-  background: #080f1a;
-  border: 1px solid #2b3c54;
+  background: #0d1512;
+  border: 1px solid #374842;
   border-radius: 7px;
   padding: 0 12px;
   color: var(--cyan);
   font: 17px var(--mono);
 }
-.basis-field:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 3px #31d8ff0f; }
-#basis { width: 100%; height: 36px; padding: 0; outline: none; border: 0; color: #e2edff; background: transparent; }
+.basis-field:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 3px #48e8b30f; }
+#basis { width: 100%; height: 36px; padding: 0; outline: none; border: 0; color: #edf4f2; background: transparent; }
 .oracle-settings {
   display: flex;
   align-items: center;
@@ -455,8 +455,8 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
 .oracle-settings select, .oracle-settings input[type="number"] {
   font: inherit;
   color: var(--text);
-  border: 1px solid #2b3c54;
-  background: #080f1a;
+  border: 1px solid #374842;
+  background: #0d1512;
   border-radius: 6px;
   padding: 4px;
   max-width: 100%;
@@ -477,11 +477,11 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
 .circuit-panel, .results { display: flex; flex-direction: column; overflow: hidden; }
 .circuit-head { padding-right: 13px; gap: 11px; }
 .segments, .zoom { display: flex; align-items: center; }
-.segments { padding: 3px; background: #080f1c; border: 1px solid #22324a; border-radius: 8px; }
+.segments { padding: 3px; background: #0e1613; border: 1px solid #2e3e39; border-radius: 8px; }
 .segments button { height: 24px; font-size: 12px; font-weight: 520; padding: 0 12px; border-radius: 5px; }
-.segments [aria-pressed="true"] { color: #8fe2ff; background: #193453; box-shadow: inset 0 0 0 1px #235077; }
+.segments [aria-pressed="true"] { color: #9bf3d6; background: #2a423a; box-shadow: inset 0 0 0 1px #3b5f53; }
 .zoom { position: relative; padding: 0 8px; }
-.zoom::before, .zoom::after { content: ""; position: absolute; width: 1px; height: 17px; background: #2a3b52; }
+.zoom::before, .zoom::after { content: ""; position: absolute; width: 1px; height: 17px; background: #364641; }
 .zoom::before { left: 0; }
 .zoom::after { right: 0; }
 #zoomLevel { min-width: 43px; font-variant-numeric: tabular-nums; height: 28px; font-size: 12px; }
@@ -490,8 +490,8 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
 .diagram-area {
   flex: 1;
   background-color: var(--recess);
-  background-image: radial-gradient(circle at center, #2a425c70 .8px, transparent .9px),
-    radial-gradient(ellipse at 30% 65%, #0c2f562e, transparent 70%);
+  background-image: radial-gradient(circle at center, #394e4670 .8px, transparent .9px),
+    radial-gradient(ellipse at 30% 65%, #253d352e, transparent 70%);
   background-size: 18px 18px, 100% 100%;
 }
 #diagramScroll { width: 100%; height: 100%; overflow: auto; overscroll-behavior: contain; }
@@ -526,13 +526,13 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
 #routeMap canvas { display: block; width: 100%; height: 100%; }
 #mapWindow {
   position: absolute;
-  border: 1px solid #e5effd;
-  background: #e5effd33;
-  box-shadow: 0 0 0 1px #060c16;
+  border: 1px solid #eef4f2;
+  background: #eef4f233;
+  box-shadow: 0 0 0 1px #0b110f;
   pointer-events: none;
 }
 .metrics {
-  background: #101c2d;
+  background: #182521;
   border-top: 1px solid var(--line);
   display: grid;
   grid-template-columns: 1fr 1fr 1fr 1.32fr 1fr;
@@ -540,9 +540,9 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   min-height: 58px;
 }
 .metrics div { display: flex; justify-content: center; align-items: center; gap: 11px; padding: 0 6px; }
-.metrics div + div { border-left: 1px solid #2b3b50; }
+.metrics div + div { border-left: 1px solid #364540; }
 .metrics dt { font-size: 12.5px; color: var(--medium); white-space: nowrap; }
-.metrics dd { font-size: 17px; line-height: 1.15; color: #f0f6ff; font-weight: 620; font-variant-numeric: tabular-nums; }
+.metrics dd { font-size: 17px; line-height: 1.15; color: #f6f9f8; font-weight: 620; font-variant-numeric: tabular-nums; }
 #circuitDialog { width: calc(100vw - 36px); height: calc(100dvh - 36px); max-width: none; max-height: none; }
 #circuitDialog .panel { height: 100%; }
 
@@ -559,11 +559,11 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   height: 2px;
   border-radius: 2px;
   background: var(--cyan);
-  box-shadow: 0 0 7px #31bcee55;
+  box-shadow: 0 0 7px #46d9a855;
 }
 #badge {
-  background: #1b3047;
-  color: #9fbedb;
+  background: #283a34;
+  color: #a6d4c5;
   padding: 1px 6px;
   min-width: 23px;
   font-size: 11px;
@@ -571,11 +571,11 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   border-radius: 5px;
   font-weight: 600;
 }
-[aria-selected="true"] #badge { color: #81e4ff; background: #10405a; }
+[aria-selected="true"] #badge { color: #8ff1d0; background: #284239; }
 .result-actions { gap: 3px; }
 .result-actions .icon { width: 17px; height: 17px; }
 #inspect { margin-right: 9px; position: relative; }
-#inspect::after { content: ""; position: absolute; right: -7px; height: 16px; width: 1px; background: #2d405a; }
+#inspect::after { content: ""; position: absolute; right: -7px; height: 16px; width: 1px; background: #3a4d47; }
 .result-body { min-height: 0; flex: 1; position: relative; background: var(--recess); }
 .result-view, .scroll-table { height: 100%; overflow: auto; }
 #amps { display: flex; flex-direction: column; }
@@ -586,9 +586,9 @@ h2 { font-size: 15px; font-weight: 620; line-height: 1.2; letter-spacing: -.018e
   justify-content: space-between;
   gap: 12px;
   padding: 9px 20px;
-  background: #10283a;
-  border-bottom: 1px solid #1d4154;
-  color: #b5dcf6;
+  background: #1c2e28;
+  border-bottom: 1px solid #2d443c;
+  color: #cbe0d9;
   font: 12px/1.5 var(--sans);
 }
 #scoreText { overflow-wrap: anywhere; }
@@ -602,24 +602,24 @@ th {
   z-index: 1;
   height: 36px;
   font: 520 12px var(--sans);
-  background: #111d2e;
-  color: #a3b5cd;
-  border-bottom: 1px solid #213047;
+  background: #192622;
+  color: #a8c8bd;
+  border-bottom: 1px solid #2c3c37;
 }
 td {
   height: 41px;
   font: 13.5px/1.4 var(--mono);
   font-variant-ligatures: none;
-  color: #d5e2f4;
-  border-bottom: 1px solid #192739;
+  color: #deebe7;
+  border-bottom: 1px solid #22302b;
 }
 td, th { padding: 0 15px; }
 td:first-child, th:first-child { padding-left: 23px; width: 13%; }
 td:last-child, th:last-child { padding-right: 23px; }
 td:first-child { color: var(--cyan); }
 tbody tr:last-child td { border-bottom: 0; }
-tbody tr:nth-child(2n) { background: #0d1624; }
-tbody tr:hover, tbody tr:focus-within { background: #12263c; }
+tbody tr:nth-child(2n) { background: #141d1a; }
+tbody tr:hover, tbody tr:focus-within { background: #1e302a; }
 #ampRows tr { cursor: pointer; }
 .address-btn { color: inherit; font: inherit; padding: 2px 4px; margin-left: -4px; }
 #amps td:nth-child(2), #amps th:nth-child(2) { width: 25%; }
@@ -631,33 +631,33 @@ tbody tr:hover, tbody tr:focus-within { background: #12263c; }
   text-align: center;
   border-radius: 4px;
   font: 13px/22px var(--mono);
-  background: #18273b;
-  color: #99aec8;
-  box-shadow: inset 0 0 0 1px #24364d;
+  background: #22312c;
+  color: #9ec3b7;
+  box-shadow: inset 0 0 0 1px #30413b;
 }
-.digits .one { background: #103d3d; color: var(--mint); box-shadow: inset 0 0 0 1px #176152; }
+.digits .one { background: #1d302a; color: var(--mint); box-shadow: inset 0 0 0 1px #2d4b41; }
 .digits.long { gap: 1px; }
-.digits.long span { color: #90a7c4; box-shadow: none; background: transparent; width: auto; }
+.digits.long span { color: #96beb1; box-shadow: none; background: transparent; width: auto; }
 .digits.long .one { color: var(--mint); }
 .shortened { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
-.imaginary { color: #86baff; }
-.operator { display: inline-block; padding: 0 .45em; color: #93a7c1; }
+.imaginary { color: #93f2d2; }
+.operator { display: inline-block; padding: 0 .45em; color: #98bcb0; }
 .prob { display: flex; align-items: center; gap: 15px; font-variant-numeric: tabular-nums; }
-.track { height: 6px; border-radius: 3px; min-width: 50px; flex: 1; background: #1a2a40; overflow: hidden; }
+.track { height: 6px; border-radius: 3px; min-width: 50px; flex: 1; background: #253530; overflow: hidden; }
 .fill {
   height: 100%;
   border-radius: 3px;
-  background: linear-gradient(90deg, #457dff, #29c7ff 56%, var(--mint));
+  background: linear-gradient(90deg, #59ebba, #41e7b0 56%, var(--mint));
 }
 .percent { min-width: 78px; text-align: right; color: var(--mint); }
 #factorRows td { vertical-align: top; padding-block: 12px; }
 #factorRows td:last-child { white-space: normal; overflow-wrap: anywhere; }
 #expression { padding: 18px 23px 26px; font: 14px/1.75 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 #expression p { padding: 7px 0 7px 2em; position: relative; }
-#expression p:first-child { color: #ebf4ff; padding: 0 0 10px; font-size: 15px; }
+#expression p:first-child { color: #f2f7f6; padding: 0 0 10px; font-size: 15px; }
 #expression p + p::before { content: "×"; position: absolute; left: 3px; color: var(--muted); }
 .output-sign { color: var(--mint); }
-.hidden-sign { color: #79afff; }
+.hidden-sign { color: #88f0cd; }
 .result-note {
   display: flex;
   align-items: center;
@@ -666,7 +666,7 @@ tbody tr:hover, tbody tr:focus-within { background: #12263c; }
   padding: 7px 20px;
   font-size: 12px;
   border-top: 1px solid var(--line);
-  color: #92a8c4;
+  color: #98bfb2;
 }
 .result-note .icon { width: 15px; height: 15px; }
 .empty {
@@ -674,8 +674,8 @@ tbody tr:hover, tbody tr:focus-within { background: #12263c; }
   place-content: center;
   position: absolute;
   inset: 0;
-  background: #0a1220e8;
-  color: #9bb2cf;
+  background: #101a17e8;
+  color: #a1c9bc;
   padding: 20px;
   text-align: center;
   pointer-events: none;
@@ -689,35 +689,35 @@ footer {
   height: 43px;
   justify-content: space-between;
   font-size: 12px;
-  color: #99afc9;
+  color: #9ec4b7;
   gap: 16px;
 }
 #status { gap: 10px; min-width: 0; }
 #message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #duration { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 #duration:not(:empty)::before { content: "·"; margin-right: 10px; }
-.led { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 4px #1be2aa13; }
+.led { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 4px #31cc9813; }
 #status.error .led { background: var(--warn); box-shadow: 0 0 0 4px #fac2ad12; }
 #status.busy .led { background: var(--cyan); animation: busy 1s ease-in-out infinite alternate; }
-#status.dirty .led { background: var(--blue); box-shadow: 0 0 0 4px #186fcf20; }
+#status.dirty .led { background: var(--blue); box-shadow: 0 0 0 4px #2cbb8b20; }
 @keyframes busy { from { opacity: .45; } to { opacity: 1; box-shadow: 0 0 10px var(--cyan); } }
 .engine { flex-shrink: 0; gap: 8px; color: var(--muted); }
 .engine .icon { width: 15px; height: 15px; }
-.engine b { color: #4a647e; }
+.engine b { color: #50786b; }
 
 dialog, #tip, #toast {
-  background: #122036;
-  color: #e1efff;
+  background: #1c2c27;
+  color: #ecf4f1;
   border-radius: 12px;
-  box-shadow: 0 14px 52px #010711a6;
+  box-shadow: 0 14px 52px #070b0aa6;
 }
 dialog { padding: 0; border: 0; overflow: hidden; }
-dialog::backdrop { background: #010711af; backdrop-filter: blur(5px); }
-.modal { width: min(540px, calc(100vw - 28px)); max-height: 88dvh; border: 1px solid #33465e; background: var(--panel); }
+dialog::backdrop { background: #070b0aaf; backdrop-filter: blur(5px); }
+.modal { width: min(540px, calc(100vw - 28px)); max-height: 88dvh; border: 1px solid #3f524c; background: var(--panel); }
 .modal[open] { display: flex; flex-direction: column; }
-.modal-body { overflow-y: auto; padding: 22px; color: #b4c6dc; font-size: 14px; line-height: 1.6; }
+.modal-body { overflow-y: auto; padding: 22px; color: #b8d8cd; font-size: 14px; line-height: 1.6; }
 .modal-body p + p { margin-top: 10px; }
-h3 { font-size: 14px; margin: 22px 0 7px; color: #edf5ff; }
+h3 { font-size: 14px; margin: 22px 0 7px; color: #f4f8f7; }
 code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
 .shortcuts div { display: flex; justify-content: space-between; line-height: 2.1; gap: 10px; }
 .shortcuts kbd { white-space: nowrap; }
@@ -758,7 +758,7 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
 #oracleMeta { font-size: 12px; color: var(--medium); }
 #oracleList { max-height: 32dvh; overflow: auto; margin-top: 7px; border: 1px solid var(--line); border-radius: 7px; }
 #oracleList th, #oracleList td { padding: 8px 13px; font-size: 12px; text-align: left; }
-#oracleList th { background: #111d2e; }
+#oracleList th { background: #192622; }
 #oracleList td:first-child { color: var(--muted); }
 #oracleList td:nth-child(3), #oracleList td:last-child { color: var(--mint); }
 #oracleList small { display: block; white-space: normal; overflow-wrap: anywhere; font: 12px/1.55 var(--mono); color: var(--medium); }
@@ -776,7 +776,7 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--recess);
-  color: #d5e2f4;
+  color: #deebe7;
   font: 12px/1.6 var(--mono);
   overflow: auto;
   white-space: pre-wrap;
@@ -788,7 +788,7 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
   pointer-events: none;
   padding: 9px 14px;
   font-size: 13px;
-  border: 1px solid #314766;
+  border: 1px solid #40574f;
   border-radius: 7px;
   max-width: min(470px, 90vw);
   overflow-wrap: anywhere;
@@ -799,10 +799,10 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
   position: fixed;
   z-index: 15;
   inset: 12px;
-  background: #071b2bed;
+  background: #131f1bed;
   border-radius: 18px;
   border: 2px dashed var(--cyan);
-  color: #dff6ff;
+  color: #ebf3f0;
   display: grid;
   gap: 15px;
   place-content: center;
@@ -911,7 +911,7 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
     gap: 5px;
     border-bottom: 1px solid var(--subline);
   }
-  #amps thead tr { background: #111d2e; }
+  #amps thead tr { background: #192622; }
   #amps tr > td:nth-child(n), #amps tr > th:nth-child(n) {
     padding: 0;
     border: none;
@@ -925,7 +925,7 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
   #amps th:last-child { text-align: right; }
   #amps th:nth-child(3) { position: absolute; clip-path: inset(50%); }
   #amps td:nth-child(3) { grid-row: 2; grid-column: 1 / -1; font-size: 12px; }
-  #amps td:nth-child(3)::before { content: "Amplitude"; color: #92a8c4; font: 11px var(--sans); margin-right: 9px; }
+  #amps td:nth-child(3)::before { content: "Amplitude"; color: #98bfb2; font: 11px var(--sans); margin-right: 9px; }
   .digits { gap: 2px; }
   .digits span { width: 15px; font: 12px/20px var(--mono); }
   .digits.long { gap: 0; }
@@ -955,12 +955,150 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
   #source { color: CanvasText; -webkit-text-fill-color: CanvasText; }
 }
 
+/* Instrument surfaces and amplitude readout */
+:root {
+  --base: #090f0e; --panel: #101a18; --head: #13201d; --recess: #0d1514;
+  --line: #2a3c37; --subline: #20302c; --medium: #afc4bc; --muted: #8ba59c;
+  --mint: hsl(160 78% 62%); --cyan: hsl(160 75% 68%); --gold: #edbf79;
+  --gap: 14px; --page: clamp(12px,1.5vw,32px);
+}
+body { background: var(--base); }
+.masthead { background: #101a18; border-bottom: 1px solid var(--line); }
+.identity img { width: 36px; height: 36px; }
+h1 { font-size: 26px; }
+.product { color: var(--medium); }
+#wave { max-width: 400px; height: 47px; }
+#workspace { padding-top: var(--gap); }
+.panel { border-radius: 10px; box-shadow: 0 4px 16px #0002; }
+.panel-head,.results-head { border-radius: 10px 10px 0 0; }
+.file-bar, .metrics, th, #amps thead tr { background: #111d1a; }
+.file-bar { color: #c6d9d3; }
+.title .icon { color: var(--mint); }
+.diagram-area {
+  background: radial-gradient(#41645870 .8px,transparent 1px) 0 0/17px 17px, #0d1715;
+}
+.metrics dd { font: 600 16px var(--mono); color: #e6fff5; }
+.metrics dt { color: #a6bdb4; }
+.metrics div + div { border-color: var(--line); }
+.segments { border-color: var(--line); background: #0a1210; }
+.segments [aria-pressed="true"] { color: var(--cyan); background: #193c31; box-shadow: inset 0 0 0 1px #2d5a4c; }
+#highlight { color: #e3ece9; }
+#numbers { color: #748e85; }
+.keyword { color: #94c9fb; }
+.operand { color: var(--cyan); }
+.numeric, .imaginary { color: var(--gold); }
+.literal { color: #b2e4b0; }
+.comment { color: #839c93; font-style: italic; }
+.setup { background: #121e1b; border-top: 1px solid var(--line); padding: 12px 15px 14px; }
+.basis-bar { border: 0; min-height: 0; padding: 0; margin-bottom: 11px; }
+.basis-field { max-width: none; background: var(--base); }
+#basis { height: 30px; font-size: 14px; }
+.oracle-settings { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; padding: 0; gap: 9px 13px; }
+.oracle-settings > div { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.oracle-settings > div label { flex: 0 0 75px; }
+.oracle-settings .budget-field { justify-content: end; }
+.budget-field label[for] { flex: none; }
+.oracle-settings select,.oracle-settings input[type="number"] { height: 30px; background: var(--base); border-color: #31483f; padding: 3px 6px; }
+.oracle-settings select { flex: 1; width: 100%; }
+.oracle-settings > label { height: 30px; cursor: pointer; }
+.oracle-settings select:disabled { opacity: .65; }
+.editor-panel { container-type: inline-size; }
+@container (max-width: 410px) {
+  .oracle-settings > div { flex-direction: column; align-items: stretch; gap: 4px; }
+  .oracle-settings > div label { flex: none; }
+  .oracle-settings { grid-template-columns: minmax(0, 1fr) 112px; }
+  #cutwidthBits { width: 100%; }
+}
+#ampTools { display: flex; padding: 6px 14px 6px 20px; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid var(--subline); }
+#ampTools .segments { padding: 2px; }
+#ampTools button { font-size: 11.5px; padding: 0 10px; }
+.bar-key, .bar-key span, .amp-number { display: flex; align-items: center; }
+.bar-key { gap: 16px; color: var(--medium); font-size: 12px; }
+.bar-key span { gap: 6px; }
+.bar-key span::before { content: ""; width: 9px; height: 9px; border-radius: 2px; background: var(--mint); }
+.bar-key span + span::before, .signed-bars i + i, .series i + i { background: var(--gold); }
+#amps th:first-child { width: 10%; }
+#amps th:nth-child(2), #amps td:nth-child(2) { width: 19%; }
+#amps th:last-child { width: 25%; }
+#amps td, #amps th { padding-inline: 12px; }
+#amps td:first-child, #amps th:first-child { padding-left: 18px; }
+#amps td:last-child, #amps th:last-child { padding-right: 18px; }
+.amp-number { gap: 12px; }
+.signed-bars { display: inline-block; position: relative; height: 20px; flex: 1 0 74px; width: 94px; max-width: 158px; background: linear-gradient(90deg,transparent 49.5%,#66857a 49.5% 50.5%,transparent 50.5%),#1b2a26; border-radius: 3px; }
+#oracleRows .signed-bars { vertical-align: middle; margin-right: 10px; }
+.signed-bars i,.series i { background: var(--mint); position: absolute; border-radius: 2px; }
+.signed-bars i { top: 3px; height: 6px; }
+.signed-bars i + i { top: 11px; }
+#ampPlot { display: flex; flex: 1; min-height: 100px; overflow: auto; padding: 18px 16px 34px 0; }
+.scale { position: sticky; left: 0; z-index: 1; flex: none; display: flex; flex-direction: column; justify-content: space-between; background: var(--recess); color: var(--medium); text-align: right; padding: 0 10px; font: 11px var(--mono); }
+.scale span:first-child { transform: translateY(-50%); }
+.scale span:last-child { transform: translateY(50%); }
+.series { flex: 1; display: flex; border-block: 1px dashed #335147; background: linear-gradient(transparent 49.6%, #4a665c 49.6% 50.4%,transparent 50.4%); }
+.magnitude .series { background: none; border-bottom-style: solid; }
+.series button { flex: 1 0 43px; height: 100%; position: relative; border-radius: 0; }
+.series button:hover { background: #90fbd711; }
+.series i { right: 52%; width: min(30%,25px); }
+.series i + i { left: 52%; right: auto; }
+.magnitude .series i { width: min(60%,50px); right: 50%; transform: translateX(50%); }
+.series span { position: absolute; top: calc(100% + 7px); max-width: 95%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); }
+.track { background: #21332d; height: 6px; }
+.fill { background: #58bda0; }
+.percent { color: #b5eedc; }
+tbody tr:nth-child(2n) { background: #101b18; }
+tbody tr:hover,tbody tr:focus-within { background: #192d27; }
+@media (min-width:940px) {
+  :root { --header: 66px; --panel-head: 49px; --editor-width: 30%; }
+  .output { grid-template-rows: clamp(232px,44%,520px) minmax(0,1fr); }
+  .metrics { min-height: 46px; }
+  footer { height: 34px; }
+  .result-note { min-height: 30px; padding-block: 5px; }
+}
+@media (min-width:940px) and (max-width:1240px) {
+  .amp-number { flex-direction: column-reverse; gap: 3px; align-items: stretch; padding-block: 4px; }
+  .amp-number .signed-bars { flex: none; width: 100%; height: 13px; }
+  .signed-bars i { height: 4px; top: 1px; }
+  .signed-bars i + i { top: 8px; }
+  #amps td, #amps th { padding-inline: 7px; }
+}
+@media (max-width:939px) {
+  .editor-panel { height: clamp(500px,65vh,650px); }
+  .output .circuit-panel { height: 365px; }
+}
+@media (max-width:675px) {
+  :root { --page: 9px; --gap: 10px; }
+  .identity img { width: 29px; height: 29px; }
+  h1 { font-size: 22px; }
+  #ampTools { flex-wrap: wrap; padding: 6px 10px; }
+  #ampTools button { font-size: 11px; padding-inline: 6px; }
+  .bar-key { font-size: 11px; gap: 9px; }
+  .bar-key span { gap: 4px; }
+  #amps td:nth-child(3)::before { display: none; }
+  .amp-number { gap: 8px; }
+  .signed-bars { flex-basis: 50px; width: 65px; }
+  .amp-number > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+  .setup { padding: 10px 12px; }
+  .results { height: 580px; }
+}
+.setup { border-radius: 0 0 10px 10px; }
+@media (max-width: 430px) {
+  #ampTools { justify-content: space-between; padding-inline: 12px; }
+  #ampTools .segments { width: 100%; }
+  #ampTools button { flex: 1; height: 28px; }
+  .bar-key { font-size: 12px; }
+  .series button { flex-basis: 36px; }
+  .results-head [role="tablist"] { gap: 10px; }
+  .amp-number { flex-wrap: wrap; }
+  .amp-number .signed-bars { flex: 1 0 72px; }
+  .result-note { font-size: 11px; }
+}
+#scoreInfo.norm-warning { color: var(--gold); background: #322a1d; border-color: #75562e; }
+
 </style>
 </head>
 <body>
   <header class="masthead">
     <div class="identity">
-      <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImFyYyIgeDE9IjMiIHkxPSIzOSIgeDI9IjQwIiB5Mj0iMTAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agc3RvcC1jb2xvcj0iIzQwN2VmZiIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ii40OSIgc3RvcC1jb2xvcj0iIzIxY2ZmZiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzOWVmYjMiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxwYXRoIGQ9Ik0zIDM5QzkgMzkgMTAgOCAyNCA4czE1IDMxIDIxIDMxIiBzdHJva2U9InVybCgjYXJjKSIgc3Ryb2tlLXdpZHRoPSI1LjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xNCAzOWM0LTMgNS0xNyAxMC0xN3M2IDE0IDEwIDE3IiBzdHJva2U9InVybCgjYXJjKSIgc3Ryb2tlLXdpZHRoPSI0LjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjI0IiBjeT0iMzgiIHI9IjMuMSIgZmlsbD0iIzQwZWFiYSIvPgo8L3N2Zz4K" alt="" width="43" height="43">
+      <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImFyYyIgeDE9IjMiIHkxPSIzOSIgeDI9IjQwIiB5Mj0iMTAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agc3RvcC1jb2xvcj0iIzU1ZWFiOCIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ii40OSIgc3RvcC1jb2xvcj0iIzM5ZTdhZCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM0ZGRiYWMiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxwYXRoIGQ9Ik0zIDM5QzkgMzkgMTAgOCAyNCA4czE1IDMxIDIxIDMxIiBzdHJva2U9InVybCgjYXJjKSIgc3Ryb2tlLXdpZHRoPSI1LjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xNCAzOWM0LTMgNS0xNyAxMC0xN3M2IDE0IDEwIDE3IiBzdHJva2U9InVybCgjYXJjKSIgc3Ryb2tlLXdpZHRoPSI0LjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjI0IiBjeT0iMzgiIHI9IjMuMSIgZmlsbD0iIzUzZDdhYiIvPgo8L3N2Zz4K" alt="" width="43" height="43">
       <h1>Arch</h1>
       <span class="product">Quantum Simulator</span>
     </div>
@@ -1001,14 +1139,16 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
         <textarea id="source" aria-label="OpenQASM source" spellcheck="false" wrap="off" autocorrect="off"
           autocomplete="off" autocapitalize="off" placeholder="Paste OpenQASM 2 or 3 here"></textarea>
       </div>
+      <div class="setup">
       <div class="basis-bar">
-        <label for="basis">Basis input</label>
+        <label for="basis">Input state</label>
         <button class="icon-btn mini" id="basisHelp" title="Input format and qubit order" aria-label="Input format and qubit order" data-icon="info"></button>
         <div class="basis-field"><span>|</span><input id="basis" value="0" placeholder="0" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="basis-note"><span>⟩</span></div>
       </div>
       <div class="oracle-settings">
-        <label for="signalBits">Oracle mode</label>
-        <select id="signalBits" autocomplete="off" title="Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+        <div class="mode-field"><label for="signalBits">Oracle mode</label>
+        <select id="signalBits" autocomplete="off" title="Bosonic Pair evaluates small blocks exactly and estimates larger connected circuits. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+          <option value="pair">Bosonic Pair</option>
           <option value="pfaffian" selected>Spinor Pfaffian</option>
           <option value="auto">Auto</option>
           <option value="phase">Phase (full sum)</option>
@@ -1028,16 +1168,17 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
           <option value="25">25 bits</option>
           <option value="26">26 bits (1 GiB)</option>
         </select>
-        <label for="cutwidthBits">Bits</label>
+        </div><div class="budget-field"><label for="cutwidthBits">Bits</label>
         <input id="cutwidthBits" type="number" min="0" step="1" value="26" inputmode="numeric" autocomplete="off"
                title="User-specified cutwidth / table bit budget (any nonnegative integer; 20 bits = 16 MiB, 26 bits = 1 GiB, 28 bits = 4 GiB)">
-        <label for="candidateMode">Top 16</label>
+        </div><div class="rank-field"><label for="candidateMode">Top 16</label>
         <select id="candidateMode" autocomplete="off" disabled title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
           <option value="prefix" selected>Sequential prefix mass</option>
           <option value="marginal">Marginalize u → z</option>
           <option value="analytic">Analytic F₂ polarity</option>
         </select>
-        <label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" autocomplete="off" disabled>Allow estimates</label>
+        </div><label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" autocomplete="off" disabled>Allow estimates</label>
+      </div>
       </div>
     </section>
     <div id="split" role="separator" aria-label="Editor width" tabindex="0" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="56" aria-valuenow="33"></div>
@@ -1067,7 +1208,7 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
           <span id="layerRange"></span>
           <div id="routeMap" role="slider" tabindex="0" aria-label="First visible ring layer"
                aria-controls="diagramScroll" aria-valuemin="1"
-               title="Click or drag to explore the ring. Blue shows routing swaps and green shows circuit gates.">
+               title="Click or drag to explore the ring. Gold shows routing swaps and mint shows circuit gates.">
             <canvas aria-hidden="true"></canvas><span id="mapWindow"></span>
           </div>
         </div>
@@ -1099,7 +1240,16 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
               <span id="scoreText"></span>
               <button class="button compact" id="allOracle"><span data-icon="target"></span>Amplitude oracle</button>
             </div>
-            <div class="scroll-table">
+            <div id="ampTools" hidden>
+              <div class="bar-key"><span>Real</span><span>Imaginary</span></div>
+              <div class="segments" aria-label="Amplitude display" role="group">
+                <button data-display="table" aria-pressed="true">Table</button>
+                <button data-display="components" aria-pressed="false">Components</button>
+                <button data-display="magnitude" aria-pressed="false">Magnitude</button>
+              </div>
+            </div>
+            <div id="ampPlot" hidden></div>
+            <div class="scroll-table" id="ampTable">
               <table aria-label="Amplitude candidates">
                 <thead><tr><th>Address</th><th>Basis state</th><th id="ampHeading">Amplitude</th><th id="probabilityHeading">Probability</th></tr></thead>
                 <tbody id="ampRows"></tbody>
@@ -1215,17 +1365,20 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
       <h3>Gates and measurements</h3>
       <p id="gateList"></p>
       <p>Use radians or multiples of π, such as <code>ry(-pi/4)</code>. Terminal measurements describe readout. Arch displays the amplitudes before measurement.</p>
-      <h3>Basis input</h3>
+      <h3>Input state</h3>
       <p id="basis-note">Start with an unsigned address in decimal, binary (<code>0b101</code>), hexadecimal (<code>0x5</code>) or octal (<code>0o5</code>). Qubit 0 is the rightmost bit.</p>
       <h3>Circuit and results</h3>
       <p>Logical shows the original gates. Routed schedules independent gates in parallel on the ring and reuses placements until a barrier or the end. Depth counts ring layers. Swaps counts only the moves the router inserts.</p>
-      <p>Arrows at the top and bottom connect the ends of the ring. Hover over a gate to see its logical qubits and physical sites. For long routes, click or drag the overview to move across layers and sites. Blue marks routing swaps and green marks circuit gates.</p>
-      <p>Amplitudes shows up to 16 candidate addresses. Click a row to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
+      <p>Arrows at the top and bottom connect the ends of the ring. Hover over a gate to see its logical qubits and physical sites. For long routes, click or drag the overview to move across layers and sites. Gold marks routing swaps and mint marks circuit gates.</p>
+      <p>Amplitudes shows up to 16 candidate addresses. Select a row or bar to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
+      <p>In the table, mint bars show real components and gold bars show imaginary components. Negative values extend left of zero. Components plots both parts around zero, and Magnitude plots |A|. Amplitude bars share a scale set by the largest displayed magnitude. Probability is |A|².</p>
+      <p>Arch folds known input bits into controlled gates before forming hidden signs. The circuit diagram retains the original gates. Reversible X, CX and CCX circuits on a basis input have a single output with probability 1.</p>
+      <p>Bosonic Pair checks the full probability sum for independent exact blocks and for projections through 18 qubits. A norm warning indicates a deviation above 0.000001 before rescaling. Larger projections use sampled normalization. A small sum for the displayed addresses alone cannot establish lost probability.</p>
       <h3>Amplitude oracle</h3>
       <p>Choose Oracle to query up to 16 addresses, even before running a simulation. Arch prepares one reader from the original gates and shares its values with the inspector and simulation.</p>
-      <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. An estimate means some rotations were approximated. Its phase and probability can differ substantially from those of the input circuit.</p>
+      <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. Estimates can come from projection, sampling or omitted rotations. Its phase and probability can differ substantially from those of the input circuit.</p>
       <p>Arch verifies Grover gates and scratch cleanup before using a closed form. Stop keeps any completed values.</p>
-      <p>When the batch finishes, candidates appear in descending probability order. The oracle keeps the original query index when sorting. The bounded search can miss a global peak. The bars are relative to the largest listed probability. Decimal values are subject to floating-point rounding.</p>
+      <p>When the batch finishes, candidates appear in descending probability order. The oracle keeps the original query index when sorting. The bounded search can miss a global peak. Probability bars are relative to the largest listed probability. Decimal values are subject to floating-point rounding.</p>
       <p>Positions shows the first 16 factors in storage order. Polynomial shows the complete expression. Copy or download the selected view to keep full precision.</p>
       <h3>Keyboard shortcuts</h3>
       <dl class="shortcuts">
@@ -1847,6 +2000,103 @@ function createWidV7(kernelFactory) {
     return false;
   }
 
+  // Abstract interpretation in the computational basis. Unknown (-1)
+  // includes entangled wires. Fold controls before _decompose can introduce
+  // the two Hadamards of a Toffoli. Never infer a constant from weight alone.
+  function foldBasisControls(n, gates, start) {
+    const bits = start.toString(2).padStart(n,"0");
+    const state = Int8Array.from(bits, Number).reverse();
+    let weight = state.reduce((a,b) => a+b,0), peakWeight = weight;
+    let reversible = true, changed = false;
+    const out = [];
+    function toggle(q) {
+      if (state[q] < 0) return;
+      state[q] ^= 1;
+      weight += state[q] ? 1 : -1;
+      peakWeight = Math.max(peakWeight,weight);
+    }
+    for (const gate of gates) {
+      const [op,[a,b,c],angle] = gate;
+      let next = gate;
+      switch (op) {
+        case "id": case "barrier": break;
+        case "x": toggle(a); break;
+        case "y": reversible = false; toggle(a); break;
+        case "swap": [state[a],state[b]] = [state[b],state[a]]; break;
+        case "cx": case "cy":
+          if (op === "cy") reversible = false;
+          if (state[a] === 0) next = null;
+          else if (state[a] === 1) {
+            next = [op === "cx" ? "x" : "y",[b],null];
+            toggle(b);
+          } else state[b] = -1;
+          break;
+        case "ccx":
+          if (state[a] === 0 || state[b] === 0) next = null;
+          else if (state[a] === 1 && state[b] === 1) {
+            next = ["x",[c],null];
+            toggle(c);
+          } else {
+            if (state[a] === 1 || state[b] === 1) next = ["cx",[state[a] === 1 ? b : a,c],null];
+            state[c] = -1;
+          }
+          break;
+        case "cswap":
+          if (state[a] === 0 || (state[b] >= 0 && state[b] === state[c])) next = null;
+          else if (state[a] === 1) {
+            next = ["swap",[b,c],null];
+            [state[b],state[c]] = [state[c],state[b]];
+          } else state[b] = state[c] = -1;
+          break;
+        case "ccz": case "cz": case "cp": case "cu1": {
+          reversible = false;
+          if (gate[1].some(q => state[q] === 0)) next = null;
+          else {
+            const live = gate[1].filter(q => state[q] !== 1);
+            // Keep one known-one operand when the phase is global.
+            if (!live.length) live.push(a);
+            if (live.length === 1) next = op === "cp" || op === "cu1" ?
+              ["p",live,angle] : ["z",live,null];
+            else if (live.length === 2 && op === "ccz") next = ["cz",live,null];
+          }
+          break;
+        }
+        case "crz":
+          reversible = false;
+          if (state[a] === 0) next = null;
+          if (state[a] === 1) next = ["rz",[b],angle];
+          break;
+        case "rzz":
+          reversible = false;
+          if (state[a] >= 0 || state[b] >= 0) {
+            const known = state[a] >= 0 ? a : b;
+            next = ["rz",[known === a ? b : a],state[known] ? inverseAngle(angle) : angle];
+          }
+          break;
+        case "z": case "s": case "sdg": case "t": case "tdg":
+        case "p": case "u1": case "rz":
+          reversible = false;
+          break;
+        default:
+          // H, SX, RX and RY can all introduce superposition.
+          reversible = false;
+          for (const q of gate[1]) state[q] = -1;
+      }
+      if (next !== gate) changed = true;
+      if (next) out.push(next);
+    }
+    if (!reversible) return {gates:changed ? out : gates};
+    const word = BigInt("0b"+state.reverse().join(""));
+    return {gates:out,word,peakWeight};
+  }
+
+  function basisProgram(n, {word,peakWeight}) {
+    const phase = Object.freeze({mode:"basis",backend:"basis",peakWeight});
+    const summary = Object.freeze({method:"basis",phase,rank:n,active:0,required:0,
+      maxBits:null,rotations:0,omitted:0,estimated:false,errorBound:0,totalProbability:1});
+    return {summary,value:x => scored(x === word ? cone : czero),candidates:k => k ? [word] : []};
+  }
+
   // The browser requests an optimized, annotated physical schedule.
   // The default library call retains Wid V7's desktop schedule format.
   function compile_qasm(source, start = 0n, onSchedule = null, {optimizeRouting = false} = {}) {
@@ -1859,15 +2109,31 @@ function createWidV7(kernelFactory) {
   }
 
   function compileGates(n, gates, start, onSchedule, optimizeRouting = false) {
+    const folded = foldBasisControls(n,gates,start);
+    // The diagram still describes the source. Polynomial paths describe
+    // the equivalent circuit specialized to this particular input.
     const reference = _layers(n, gates, {logicalOnly: optimizeRouting, annotate: optimizeRouting});
     let routed = reference;
     if (optimizeRouting && reference[1]) {
       routed = routeRing(n, gates, reference[0], reference[1]) ?? _layers(n, gates, {annotate: true});
     }
     const [depth, swaps, schedule] = routed;
-    const ring = new LayeredRing(depth, swaps, _polynomial(n, reference[2], start));
+    let poly;
+    if (folded.word !== undefined) {
+      poly = _polynomial(n, [], folded.word);
+    } else if (folded.gates === gates) {
+      poly = _polynomial(n, reference[2], start);
+    } else {
+      const logical = Array.from(_decompose(folded.gates), gate => [0,...gate]);
+      poly = _polynomial(n, logical.filter(([,op]) => op !== "barrier"), start);
+    }
+    const ring = new LayeredRing(depth, swaps, poly);
     circuits.set(ring.poly, {n, start, routedGates: null, gates: onSchedule ?
       gates.map(([op, qs, angle]) => [op, qs.slice(), angle]) : gates});
+    if (folded.word !== undefined) {
+      if (onSchedule) onSchedule(schedule, gates);
+      return ring;
+    }
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
       shortcuts.set(ring.poly, options => amplificationReader(ring.poly, amplification, options));
@@ -1877,13 +2143,13 @@ function createWidV7(kernelFactory) {
       else {
         // Preserve the original factors, sign numbering and routing for the
         // inspector. Both candidate selection and scoring use the same reduction.
-        const reduced = cancelInverses(n, gates);
+        const reduced = cancelInverses(n, folded.gates);
         if (ring.poly.hidden >= 64 && hasRotatedBonds(n, reduced)) bondCircuits.add(ring.poly);
-        if (reduced !== gates) {
+        if (reduced !== folded.gates) {
           const logical = _layers(n, reduced, {logicalOnly: true})[2];
           reductions.set(ring.poly, {
             poly: _polynomial(n, logical, start),
-            stats: {hidden: ring.poly.hidden, cancelledPairs: (gates.length - reduced.length) / 2},
+            stats: {hidden: ring.poly.hidden, cancelledPairs: (folded.gates.length - reduced.length) / 2},
           });
         }
       }
@@ -8587,13 +8853,195 @@ function createWidV7(kernelFactory) {
     return out;
   }
 
+  // Move terminal basis permutations and phases to readout. A gate may
+  // cross later gates on disjoint wires. Store the forward phase and both
+  // directions of the permutation so candidates and queries stay consistent.
+  function pairProgram({n, gates, start}) {
+    const mixed = new Uint8Array(n), suffix = [], core = [];
+    const ops = [..._decompose(gates)].filter(([op]) => op !== "id" && op !== "barrier");
+    let permutes = false;
+    for (let j = ops.length-1; j >= 0; --j) {
+      const [op, wires, angle] = ops[j];
+      if (wires.every(q => !mixed[q])) {
+        const t = angle == null ? 0 : signalAngle(angle);
+        const d = wires.length === 1 ? 2 : 4;
+        const matrix = d === 2 ? mgGate1(op,t) : mgGate2(op,false,t);
+        const [a,b] = wires.map(bit);
+        const masks = d === 2 ? [0n,a] : [0n,b,a,a|b];
+        const forward = [], inverse = [], phase = [];
+        let count = 0;
+        for (let i=0; i<d; ++i) for (let k=0; k<d; ++k) {
+          const z = matrix[i*d+k];
+          if (!z[0] && !z[1]) continue;
+          ++count;
+          forward[k] = inverse[i] = masks[i] ^ masks[k];
+          phase[k] = z;
+        }
+        if (count === d) {
+          permutes ||= forward.some(Boolean);
+          suffix.push({a,b,forward,inverse,phase});
+          continue;
+        }
+      }
+      core.push(ops[j]);
+      for (const q of wires) mixed[q] = 1;
+    }
+    core.reverse();
+    suffix.reverse();
+    function index(x,{a,b}) {
+      const i = (x & a) ? 1 : 0;
+      return b === undefined ? i : 2*i + ((x & b) ? 1 : 0);
+    }
+    function external(x) {
+      for (const gate of suffix) x ^= gate.forward[index(x,gate)];
+      return x;
+    }
+    function finish(x,z) {
+      let phase = [1,0];
+      for (const gate of suffix) {
+        const i = index(x,gate);
+        phase = mgMulC(phase,gate.phase[i]);
+        x ^= gate.forward[i];
+      }
+      return scored(phaseValue(phaseMul(z,complex(...phase))));
+    }
+    let program = exactPairBlocks(n,core,start,finish);
+    if (!program) {
+      const reduced = cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, core)));
+      const dyn = routeRingDynamic(n, reduced);
+      program = bosonicPairPfaffianProgram(n, dyn.stream || dyn.routedGates, start, dyn.at, dyn.site, finish);
+    }
+    const summary = Object.freeze({...program.summary,rotations:ops.length});
+    if (!permutes) return {...program,summary};
+    return {
+      summary,
+      value(x) {
+        for (let j=suffix.length-1; j>=0; --j) {
+          const gate = suffix[j];
+          x ^= gate.inverse[index(x,gate)];
+        }
+        return program.value(x);
+      },
+      candidates(k,lookup) {
+        return program.candidates(k,lookup && (x => lookup(external(x)))).map(external);
+      },
+    };
+  }
+
+  // Report probability before any corrective scaling. A missing full norm
+  // is distinct from a small probability sum over the displayed candidates.
+  function pairNorm(logMass) {
+    if (!Number.isFinite(logMass)) throw new RangeError("Bosonic Pair lost the state norm. Cannot normalize amplitudes.");
+    const totalProbability = 2**logMass;
+    const normWarning = Math.abs(Math.expm1(logMass * Math.LN2)) > 1e-6;
+    return {totalProbability,logMass,normWarning};
+  }
+
+  // Each physical pair has just two allowed occupations, 00 and 11.
+  // Keep every such amplitude in small independent components, avoiding
+  // the projection error from repeatedly closing loops in a single Pfaffian.
+  function exactPairBlocks(n, gates, start, finish) {
+    const groups = Array.from({length:n}, (_,i) => [i]);
+    for (const [, [a,b]] of gates) {
+      if (b === undefined || groups[a] === groups[b]) continue;
+      const merged = groups[a].concat(groups[b]);
+      if (merged.length > 16) return null;
+      for (const q of merged) groups[q] = merged;
+    }
+    const blocks = [...new Set(groups)];
+    const entries = blocks.reduce((sum,g) => sum + 2**g.length,0);
+    if (entries > 2**20) return null;
+    const local = new Int32Array(n);
+    const states = new Map();
+    for (const wires of blocks) {
+      const size = 2**wires.length, re = new Float64Array(size), im = new Float64Array(size);
+      const masks = wires.map(bit);
+      wires.forEach((q,i) => { local[q] = 1<<i; });
+      function index(x) {
+        let i = 0;
+        for (let k=0; k<masks.length; ++k) if (x & masks[k]) i |= 1<<k;
+        return i;
+      }
+      re[index(start)] = 1;
+      states.set(wires,{re,im,masks,index});
+    }
+    const r = new Float64Array(4), s = new Float64Array(4);
+    for (const [op,[a,b],angle] of gates) {
+      const {re,im} = states.get(groups[a]);
+      const t = angle == null ? 0 : signalAngle(angle);
+      const mat = b === undefined ? mgGate1(op,t) : mgGate2(op,false,t);
+      const offsets = b === undefined ? [0,local[a]] : [0,local[b],local[a],local[a]|local[b]];
+      const d = offsets.length, mask = offsets[d-1];
+      for (let base=0; base<re.length; ++base) {
+        if (base & mask) continue;
+        for (let i=0; i<d; ++i) {
+          r[i] = re[base | offsets[i]];
+          s[i] = im[base | offsets[i]];
+        }
+        for (let i=0; i<d; ++i) {
+          let x=0,y=0;
+          for (let j=0; j<d; ++j) {
+            const z = mat[i*d+j];
+            x += z[0]*r[j] - z[1]*s[j];
+            y += z[0]*s[j] + z[1]*r[j];
+          }
+          re[base | offsets[i]] = x;
+          im[base | offsets[i]] = y;
+        }
+      }
+    }
+    // Terminal basis permutations and phases are unitary. The full mass
+    // factors over disjoint blocks, even if the output gates entangle them.
+    let logMass = 0;
+    for (const {re,im} of states.values()) {
+      let mass = 0, correction = 0;
+      for (let j=0; j<re.length; ++j) {
+        const term = re[j]*re[j] + im[j]*im[j] - correction;
+        const sum = mass + term;
+        correction = (sum-mass)-term;
+        mass = sum;
+      }
+      logMass += Math.log2(mass);
+    }
+    const norm = pairNorm(logMass);
+    const scale = norm.normWarning ? 2**(-logMass/2) : 1;
+    function value(x) {
+      let z = complex(scale,0);
+      for (const {re,im,index} of states.values()) {
+        const i = index(x);
+        z = phaseMul(z,complex(re[i],im[i]));
+      }
+      return finish(x,z);
+    }
+    function candidates(k) {
+      let top = [[0,0n]];
+      for (const {re,im,masks} of states.values()) {
+        const rows = [];
+        for (let i=0; i<re.length; ++i) {
+          const p = Math.hypot(re[i],im[i]);
+          if (!p) continue;
+          let word = 0n;
+          for (let j=0; j<masks.length; ++j) if (i & (1<<j)) word |= masks[j];
+          rows.push([Math.log(p),word]);
+        }
+        const best = rows.sort(rowOrder).slice(0,k);
+        top = top.flatMap(([p,x]) => best.map(([q,y]) => [p+q,x|y])).sort(rowOrder).slice(0,k);
+      }
+      return top.map(([,x]) => x);
+    }
+    const phase = Object.freeze({mode:"pair",backend:"pair-exact",blocks:blocks.length,work:String(entries)});
+    const summary = Object.freeze({method:"signal",phase,rank:n,active:0,required:0,maxBits:null,
+      rotations:gates.length,omitted:0,estimated:false,errorBound:0,...norm});
+    return {value,candidates,summary};
+  }
+
   // 2n-Mode Bosonic-Pair Ring-Routed Thouless-Pfaffian Engine (`bosonicPairPfaffianProgram`):
   // Encodes each qubit q in an adjacent fermion pair (2q, 2q+1): |0>_q = |00>, |1>_q = |11>.
   // - All 1-qubit gates (H, T, S, Rx, Ry, Rz, SX, X, Y, Z) are 100% exact adjacent matchgates on (2q, 2q+1).
   // - All routing SWAPs from `routeRingDynamic` are 100% exact O(n) bosonic-pair permutations (2a,2a+1) <-> (2b,2b+1).
   // - Diagonal 2-qubit ring gates (CZ, Rzz, CP, CRz) couple pairs via in-place (N+4) -> N Grassmann Schur split-and-merge.
-  // - Every amplitude is read out via an exact complex Pfaffian with strict unit norm sum_x |A(x)|^2 === 1.
-  function bosonicPairPfaffianProgram(n, routedGates, start, at = null, site = null) {
+  // - The projected state and its sampled normalization are approximate.
+  function bosonicPairPfaffianProgram(n, routedGates, start, at, site, finish) {
     const N = 2 * n;
     const r = new Uint8Array(N);
     for (let q = 0; q < n; ++q) {
@@ -9163,101 +9611,124 @@ function createWidV7(kernelFactory) {
     }
 
     const fastScalarCache = new Map();
-    let bestNormWord = 0n, bestNormL2 = -Infinity;
-
-    // Single address-independent global physical-subspace norm calibration so sum_{x in {0,1}^n} |A(x)|^2 === 1
-    // while keeping all relative complex amplitude ratios A(x_1) / A(x_2) untouched:
-    if (alphaRe || alphaIm) {
-      if (n <= 8) {
-        let sumP = 0;
-        for (let x = 0n; x < bit(n); ++x) {
-          const z = phaseValue(rawPfaffianScalar(x));
-          sumP += Number(z.real) ** 2 + Number(z.imag) ** 2;
+    let normSamples = 0, normSpread = null;
+    let norm = {totalProbability:null, normWarning:false};
+    if (!alphaRe && !alphaIm) throw new RangeError("Bosonic Pair lost the state norm.");
+    if (n <= 18) {
+      // Sum the full projected state, not the Top 16. Scale powers of two
+      // separately so very small raw amplitudes do not underflow.
+      let peak = -Infinity, sum = 0;
+      for (let x=0; x<2**n; ++x) {
+        const z = rawPfaffianScalar(BigInt(x));
+        const m = Math.hypot(z.real,z.imag);
+        if (!m) continue;
+        const logP = 2*(Math.log2(m)+(z.exponent || 0));
+        if (logP > peak) {
+          sum *= 2**(peak-logP);
+          peak = logP;
         }
-        if (sumP > 0 && Math.abs(sumP - 1) > 1e-9) {
-          const sc = 1 / Math.sqrt(sumP);
-          alphaRe *= sc; alphaIm *= sc; normAlpha();
-        }
-      } else {
-        const alphaMag0 = Math.hypot(alphaRe, alphaIm);
-        const refL2 = alphaMag0 > 0 ? 2 * (Math.log2(alphaMag0) + alphaExp) : -Infinity;
-        let hadamardDetLog2 = 0;
-        for (let m = 0; m < N; ++m) {
-          const mN = m * N;
-          let rn = 0;
-          for (let j = 0; j < N; ++j) rn += Tre[mN + j] * Tre[mN + j] + Tim[mN + j] * Tim[mN + j];
-          if (rn > 0) hadamardDetLog2 += 0.5 * Math.log2(1 + rn);
-        }
-        const thoulessMaxLog2 = refL2 + hadamardDetLog2;
-        const NS = n > 512 ? 3 : (n > 128 ? 8 : (n > 64 ? 48 : 128));
-        let maxL2 = -1e9;
-        const l2s = [], rawSamples = [];
-        for (let s = 0; s < NS; ++s) {
-          let x = 0n;
-          for (let q = 0; q < n; ++q) {
-            if (((s * 2654435761 + q * 2246822519 + 37) >>> 14) & 1) x |= bit(q);
+        sum += 2**(logP-peak);
+      }
+      norm = pairNorm(peak+Math.log2(sum));
+      const shift = -norm.logMass/2, whole = Math.floor(shift);
+      const factor = 2**(shift-whole);
+      alphaRe *= factor; alphaIm *= factor; alphaExp += whole;
+      normAlpha();
+    } else {
+      const alphaMag0 = Math.hypot(alphaRe, alphaIm);
+      const refL2 = alphaMag0 > 0 ? 2 * (Math.log2(alphaMag0) + alphaExp) : -Infinity;
+      let hadamardDetLog2 = 0;
+      for (let m = 0; m < N; ++m) {
+        const mN = m * N;
+        let rn = 0;
+        for (let j = 0; j < N; ++j) rn += Tre[mN + j] * Tre[mN + j] + Tim[mN + j] * Tim[mN + j];
+        if (rn > 0) hadamardDetLog2 += 0.5 * Math.log2(1 + rn);
+      }
+      const thoulessMaxLog2 = refL2 + hadamardDetLog2;
+      const limit = n > 512 ? 3 : n > 128 ? 8 : 8192;
+      // Use reproducible offsets and directions for stratified samples.
+      let seed = 0x74ac95d1;
+      function nextWord() {
+        let z = seed = (seed + 0x9e3779b9) | 0;
+        z = Math.imul(z ^ (z >>> 16), 0x21f0aaad);
+        z = Math.imul(z ^ (z >>> 15), 0x735a2d97);
+        return BigInt((z ^ (z >>> 15)) >>> 0);
+      }
+      function address() {
+        let x = 0n;
+        for (let q = 0; q < n; q += 32) x = (x << 32n) | nextWord();
+        return BigInt.asUintN(n,x);
+      }
+      // Each batch spans a random affine subspace. The low bits form an
+      // identity matrix, ensuring distinct words within a batch. Balancing
+      // linear parities reduces noise on states with parity constraints.
+      const batch = n <= 128 ? 256 : 1;
+      const directions = [];
+      let offset, maxL2 = -Infinity;
+      const l2s = [], rawSamples = [];
+      for (let s = 0; s < limit; ++s) {
+        const j = s % batch;
+        if (!j) {
+          offset = address();
+          for (let b=0; (1<<b)<batch; ++b) {
+            directions[b] = (address() & ~BigInt(batch-1)) | bit(b);
           }
-          const z = rawPfaffianScalar(x);
-          rawSamples.push([x, z]);
-          const m = Math.hypot(Number(z.real), Number(z.imag));
-          if (m > 0) {
-            const l2 = 2 * (Math.log2(m) + (z.exponent || 0));
-            l2s.push(l2);
-            if (l2 > maxL2) maxL2 = l2;
-            if (l2 > bestNormL2) { bestNormL2 = l2; bestNormWord = x; }
-          }
         }
-        let corrFl = 0, corrRem = 1;
-        const rawEstLog2 = l2s.length > 0
-          ? n + maxL2 + Math.log2(l2s.reduce((acc, l2) => acc + 2 ** (l2 - maxL2), 0) / NS)
-          : refL2;
-        const totalLog2 = Math.min(thoulessMaxLog2, Math.max(rawEstLog2, maxL2, refL2));
-        if (Number.isFinite(totalLog2)) {
-          const corrLog2 = -0.5 * totalLog2;
-          if (Math.abs(corrLog2) > 1e-6) {
-            corrFl = Math.floor(corrLog2);
-            corrRem = 2 ** (corrLog2 - corrFl);
-            alphaRe *= corrRem; alphaIm *= corrRem; alphaExp += corrFl; normAlpha();
-          }
+        let x = offset;
+        for (let b=0; (1<<b)<=j; ++b) if (j & (1<<b)) x ^= directions[b];
+        const z = rawPfaffianScalar(x);
+        if (n > 128) rawSamples.push([x, z]);
+        const m = Math.hypot(Number(z.real), Number(z.imag));
+        if (m > 0) {
+          const l2 = 2 * (Math.log2(m) + (z.exponent || 0));
+          l2s.push(l2);
+          if (l2 > maxL2) maxL2 = l2;
+        } else l2s.push(-Infinity);
+        normSamples = s + 1;
+        // Compare independent batches in a common scale. This measures
+        // sampling variability, not the fidelity of the projection.
+        if (normSamples % 2048 === 0 && Number.isFinite(maxL2)) {
+          const totals = new Float64Array(normSamples/batch);
+          for (let i=0; i<normSamples; ++i) totals[Math.floor(i/batch)] += 2**(l2s[i]-maxL2);
+          const mean = totals.reduce((a,b) => a+b,0)/totals.length;
+          const dev = totals.reduce((a,b) => a+(b-mean)**2,0);
+          normSpread = Math.sqrt(dev/(totals.length*(totals.length-1)))/mean;
+          if (normSpread < 0.05) break;
         }
-        if (n > 128) {
-          for (const [x, z] of rawSamples) {
-            fastScalarCache.set(x, phaseScalar(Number(z.real) * corrRem, Number(z.imag) * corrRem, (z.exponent || 0) + corrFl));
-          }
+      }
+      let corrFl = 0, corrRem = 1;
+      const rawEstLog2 = Number.isFinite(maxL2)
+        ? n + maxL2 + Math.log2(l2s.reduce((acc, l2) => acc + 2 ** (l2 - maxL2), 0) / normSamples)
+        : refL2;
+      const totalLog2 = Math.min(thoulessMaxLog2, Math.max(rawEstLog2, maxL2, refL2));
+      if (!Number.isFinite(totalLog2)) throw new RangeError("Cannot estimate Bosonic Pair normalization.");
+      norm.estimatedLogMass = totalLog2;
+      if (Number.isFinite(totalLog2)) {
+        const corrLog2 = -0.5 * totalLog2;
+        if (Math.abs(corrLog2) > 1e-6) {
+          corrFl = Math.floor(corrLog2);
+          corrRem = 2 ** (corrLog2 - corrFl);
+          alphaRe *= corrRem; alphaIm *= corrRem; alphaExp += corrFl; normAlpha();
+        }
+      }
+      if (n > 128) {
+        for (const [x, z] of rawSamples) {
+          fastScalarCache.set(x, phaseScalar(Number(z.real) * corrRem, Number(z.imag) * corrRem, (z.exponent || 0) + corrFl));
         }
       }
     }
 
     function value(address) {
       const cached = fastScalarCache.get(address);
-      if (cached !== undefined) return scored(phaseValue(cached));
-      return scored(phaseValue(rawPfaffianScalar(address)));
+      return finish(address, cached ?? rawPfaffianScalar(address));
     }
 
-    // Single deterministic Top-16 readout from exact bosonic-pair expectations & Pfaffian climb:
+    // Top-16 search using approximate bosonic-pair expectations & Pfaffian climb:
     function candidates(k, lookup = value) {
       if (!k) return [];
-      if (n <= 8) {
-        const all = [];
-        let maxP = 0;
-        for (let x = 0n; x < bit(n); ++x) {
-          const p = probability(lookup(x));
-          const pn = Number(p);
-          if (pn > maxP) maxP = pn;
-          if (pn > 0) all.push([p, x, pn]);
-        }
-        const filtered = maxP > 0 ? all.filter(row => row[2] > 1e-28 * maxP) : all;
-        filtered.sort(rowOrder);
-        const out = filtered.slice(0, k).map(row => row[1]);
-        const last = bit(n) - 1n;
-        if (out.length < k && !out.includes(last)) out.push(last);
-        return out;
-      }
-
       if (n > 128) {
         // High-qubit (129..10000+q) 48-mode Block-Pfaffian Schur-Subspace solver:
-        // 1) Compare `refWord` (K = 0, O(1)), a greedy cross-chord bipartition `cutWord` (K ≈ n),
-        //    and the best norm-calibration sample `bestNormWord` (already cached at 0 cost):
+        // Compare the reference word with cached calibration samples.
         let refWord = 0n;
         const rowE = new Float64Array(n);
         for (let q = 0; q < n; ++q) {
@@ -9504,13 +9975,13 @@ function createWidV7(kernelFactory) {
 
     const workEst = BigInt(gateSteps) * BigInt(N);
     const phaseInfo = Object.freeze({
-      mode: "pfaffian", rotations: gateSteps, fixed: 0, core: N, depth: 0,
+      mode: "pfaffian", backend:"pair", normSamples, normSpread, rotations: gateSteps, fixed: 0, core: N, depth: 0,
       liveRank: 0, work: String(workEst), tableFree: true, pfaffian: gateSteps,
     });
     const summary = Object.freeze({
       method: "signal", closed: true, rank: n, active: 0, required: 0, maxBits: null,
       phase: phaseInfo, pfaffian: gateSteps, independent: 1, weighted: 0,
-      rotations: gateSteps, omitted: 0, estimated: false, errorBound: 0,
+      rotations: gateSteps, omitted: 0, estimated: true, errorBound: null, ...norm,
     });
     return {summary, value, candidates};
   }
@@ -9624,7 +10095,7 @@ function createWidV7(kernelFactory) {
         if (exactSig.summary.omitted === 0) {
           const prog = signalProgram({n, gates, start}, policy, false, undefined, exactSig, false);
           const phaseInfo = Object.freeze({
-            ...(prog.summary.phase || {}), mode: "pfaffian", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
+            ...(prog.summary.phase || {}), mode: "pfaffian", backend:"signal", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
           });
           const summary = Object.freeze({
             ...prog.summary, phase: phaseInfo, pfaffian: prog.summary.rotations, cutwidthBits, omitted: 0, estimated: false,
@@ -9644,25 +10115,89 @@ function createWidV7(kernelFactory) {
       } catch { /* Exceeded fast SIMD128 Wasm budget -> trigger routed Spinor Pfaffian */ }
     }
 
-    // 3. Unconditionally trigger dynamic ring-routed Spinor Pfaffian across ALL bit widths:
+    // Try a dynamic placement before considering a truncated spinor.
     const dyn = routeRingDynamic(n, gates);
-    const exactRoutedRing = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "pfaffian", {allowInteracting: true, at: dyn.at});
-    if (exactRoutedRing) {
+    const routed = pfaffianRingProgram({n, gates: dyn.routedGates, start}, "pfaffian",
+      {allowInteracting:true, at:dyn.at, allowEstimate:!requireFull});
+    if (routed) {
       return {
-        summary: Object.freeze({...exactRoutedRing.summary, cutwidthBits}),
-        value: exactRoutedRing.value,
-        candidates: exactRoutedRing.candidates,
+        summary: Object.freeze({...routed.summary, cutwidthBits}),
+        value: routed.value,
+        candidates: routed.candidates,
       };
     }
-    const bp = bosonicPairPfaffianProgram(n, dyn.stream || dyn.routedGates, start, dyn.at, dyn.site);
-    return {
-      summary: Object.freeze({...bp.summary, cutwidthBits}),
-      value: bp.value,
-      candidates: bp.candidates,
-    };
+    if (requireFull) {
+      throw new RangeError(`No full Spinor contraction fit the ${cutwidthBits}-bit budget. Increase Bits or allow estimates.`);
+    }
+    // Routing can destroy adjacency for an otherwise projectable circuit.
+    const projected = pfaffianRingProgram({n, gates, start}, "pfaffian",
+      {allowInteracting:true, allowEstimate:true});
+    if (projected) return {...projected, summary:Object.freeze({...projected.summary, cutwidthBits})};
+    throw new RangeError("No supported Spinor projection or exact contraction fits this circuit. Select Bosonic Pair explicitly for a less reliable estimate.");
   }
 
-  function pfaffianRingProgram(circuit, maxBits, {allowInteracting = false, at = null} = {}) {
+  // The determinants of the even and odd parity blocks of a matchgate
+  // must agree. For arbitrary parity U, write U = exp(i theta ZZ) M.
+  // Then M and ZZ M are both matchgates.
+  function spinorParityFactor(U) {
+    const even = mgSubC(mgMulC(U[0],U[15]), mgMulC(U[3],U[12]));
+    const odd = mgSubC(mgMulC(U[5],U[10]), mgMulC(U[6],U[9]));
+    const ratio = mgDivC(even,odd);
+    const [c,s] = sincos(Math.atan2(ratio[1],ratio[0]) / 4);
+    const M = U.map((z,i) => mgMulC([c, (i < 4 || i >= 12) ? -s : s], z));
+    return {c,s,M};
+  }
+
+  // Keep the cross terms between interactions by coherently summing both
+  // branches of each exp(i theta ZZ) = cos(theta) I + i sin(theta) ZZ.
+  // Never drop a branch. If this expansion would be expensive, let the
+  // caller try the other exact contractions instead.
+  function spinorSum(circuit, plan, at) {
+    const {n} = circuit;
+    const count = plan.compiled.reduce((k, step) => k + (step[0] === "p2"), 0);
+    const terms = 2 ** count;
+    // Bound resident spinor matrices and the cost of repeated candidate reads.
+    if (terms > 64 || terms * (n*n + plan.compiled.length) > 1048576) return null;
+    const choices = plan.compiled.map(step => {
+      if (step[0] !== "p2") return null;
+      const [,a,b,U] = step, {c,s,M} = spinorParityFactor(U);
+      const ZZ = M.map((z,i) => i < 4 || i >= 12 ? z : [-z[0], -z[1]]);
+      return [
+        {gate:["m2",a,b,M], coefficient:complex(c,0)},
+        {gate:["m2",a,b,ZZ], coefficient:complex(0,s)},
+      ];
+    });
+    const states = [];
+    for (let mask = 0; mask < terms; ++mask) {
+      let j = 0, coefficient = complex(1,0);
+      const compiled = plan.compiled.map((step,i) => {
+        if (!choices[i]) return step;
+        const branch = choices[i][(mask >> j++) & 1];
+        coefficient = phaseMul(coefficient, branch.coefficient);
+        return branch.gate;
+      });
+      const state = spinorFromPlan(circuit, {...plan, compiled, hasInteracting:false}, at);
+      states.push({coefficient, state});
+    }
+    function value(x) {
+      let sum = czero;
+      for (const {coefficient, state} of states) sum = phaseAdd(sum, phaseMul(coefficient, state.rawValue(x)));
+      return scored(phaseValue(sum));
+    }
+    function candidates(k, lookup = value) {
+      // The small-ring search enumerates all words using the supplied lookup.
+      if (n <= 8) return states[0].state.candidates(k,lookup);
+      const pool = new Set();
+      for (const {state} of states) for (const x of state.candidates(k)) pool.add(x);
+      return [...pool].map(x => [probability(lookup(x)), x]).sort(rowOrder).slice(0,k).map(row => row[1]);
+    }
+    const base = states[0].state.summary;
+    const phase = Object.freeze({...base.phase, backend:"spinor-sum", terms,
+      work:String(BigInt(base.phase.work) * BigInt(terms))});
+    return {summary:Object.freeze({...base, phase}), value, candidates};
+  }
+
+  function pfaffianRingProgram(circuit, maxBits, {allowInteracting = false, allowEstimate = false, at = null} = {}) {
     if (maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" && maxBits !== "pfaffian") return null;
     const {n, gates, start} = circuit;
     if (n <= 16 && !allowInteracting) {
@@ -9671,7 +10206,14 @@ function createWidV7(kernelFactory) {
     }
     const plan = compileMatchgateRing(n, gates, allowInteracting);
     if (!plan) return null;
+    if (plan.hasInteracting) {
+      const sum = spinorSum(circuit, plan, at);
+      if (sum || !allowEstimate) return sum;
+    }
+    return spinorFromPlan(circuit, plan, at);
+  }
 
+  function spinorFromPlan({n,gates,start}, plan, at) {
     const {
       compiled, hasInteracting,
       initAt = null, finalAt = null,
@@ -10136,20 +10678,11 @@ function createWidV7(kernelFactory) {
 
       // Universal parity-conserving 2-qubit block ["p2", a, b, U4]: factor U4 = D_zz(delta) * M4
       const [, a, b, U4] = step;
-      const detE = mgSubC(mgMulC(U4[0], U4[15]), mgMulC(U4[3], U4[12]));
-      const detO = mgSubC(mgMulC(U4[5], U4[10]), mgMulC(U4[6], U4[9]));
-      const lam = mgDivC(detE, detO);
-      const delta = Math.atan2(lam[1], lam[0]);
-      const [s4, c4] = sincos(delta / 4);
-      const dInv = [[c4, -s4], [c4, s4], [c4, s4], [c4, -s4]];
-      const M4 = new Array(16);
-      for (let ro = 0; ro < 4; ++ro) {
-        for (let co = 0; co < 4; ++co) M4[ro * 4 + co] = mgMulC(dInv[ro], U4[ro * 4 + co]);
-      }
+      const {c:c4, s:s4, M:M4} = spinorParityFactor(U4);
       if (quartics.length > 0) rotateQuarticsM4(a, b, M4);
       if (!applyMatchgateStep(a, b, M4)) break;
 
-      if (Math.abs(delta) <= 1e-13) continue;
+      if (Math.abs(s4) <= 1e-14) continue;
       const diag = [[c4, s4], [c4, -s4], [c4, -s4], [c4, s4]];
       const dStay = diag[(r[a] << 1) | r[b]];
       const mA  = mgDivC(diag[((1 ^ r[a]) << 1) | r[b]], dStay);
@@ -10266,8 +10799,8 @@ function createWidV7(kernelFactory) {
       return logicalWord;
     }
 
-    function value(address) {
-      if (!alphaRe && !alphaIm) return scored(czero);
+    function rawValue(address) {
+      if (!alphaRe && !alphaIm) return czero;
       const xRingOut = logicalToRing(address);
       const xPre = xRingOut ^ termFlipMask;
       let tPhRe = 1, tPhIm = 0;
@@ -10285,7 +10818,7 @@ function createWidV7(kernelFactory) {
         const xq = Number((xPre >> BigInt(q)) & 1n);
         if (xq !== r[q]) { diff.push(q); diffMask |= bit(q); }
       }
-      if (diff.length & 1) return scored(czero);
+      if (diff.length & 1) return czero;
       let jwFlip = 0, pref = 0, ptr = 0;
       for (let q = 0; q < n && ptr < diff.length; ++q) {
         if (q === diff[ptr]) { jwFlip ^= pref; ++ptr; }
@@ -10333,13 +10866,84 @@ function createWidV7(kernelFactory) {
           }
         }
       }
-      if (!totRe && !totIm) return scored(czero);
+      if (!totRe && !totIm) return czero;
       const sgn = jwFlip ? -1 : 1;
       const baseRe = sgn * (alphaRe * totRe - alphaIm * totIm);
       const baseIm = sgn * (alphaRe * totIm + alphaIm * totRe);
       const finRe = baseRe * tPhRe - baseIm * tPhIm;
       const finIm = baseRe * tPhIm + baseIm * tPhRe;
-      return scored(phaseValue(phaseScalar(finRe, finIm, alphaExp + totExp)));
+      return phaseScalar(finRe, finIm, alphaExp + totExp);
+    }
+    function value(address) {
+      return scored(phaseValue(rawValue(address)));
+    }
+
+    // The projected state is alpha (1 + sum w_i Q_i) |T>, where each
+    // Q_i creates four orbitals. Wick contractions give its squared norm
+    // relative to |T> without enumerating basis states.
+    function projectedNorm(Kr, Ki, Tr, Ti) {
+      const conjugate = ([x,y]) => [x,-y];
+      function apply(R,I,q,a) {
+        const re = new Float64Array(n), im = new Float64Array(n);
+        for (let j=0; j<n; ++j) {
+          const x=q.F_r[a][j], y=q.F_i[a][j];
+          if (!x && !y) continue;
+          for (let i=0; i<n; ++i) {
+            const k=i*n+j;
+            re[i]+=R[k]*x-I[k]*y;
+            im[i]+=R[k]*y+I[k]*x;
+          }
+        }
+        return [re,im];
+      }
+      function dot(q,a,[re,im],bra) {
+        let x=0,y=0;
+        for (let i=0; i<n; ++i) {
+          const u=q.F_r[a][i], v=bra ? -q.F_i[a][i] : q.F_i[a][i];
+          x+=u*re[i]-v*im[i];
+          y+=u*im[i]+v*re[i];
+        }
+        return [x,y];
+      }
+      const pf = (R,I,d) => {
+        const [x,y,e]=complexPfaffian(R,I,d);
+        return [x*2**e,y*2**e];
+      };
+      // <c c†> = K, <c† c†> = conjugate(K T).
+      const negTi=Ti.map(x=>-x);
+      const terms=pureQ.map(q=>{
+        const R=new Float64Array(16), I=new Float64Array(16), cross=[];
+        for (let b=0; b<4; ++b) {
+          cross.push(apply(Kr,Ki,q,b));
+          const col=apply(Tr,negTi,q,b);
+          for (let a=0; a<b; ++a) [R[4*a+b],I[4*a+b]]=dot(q,a,col,false);
+        }
+        return {q,R,I,cross};
+      });
+      let norm=1;
+      const R=new Float64Array(64), I=new Float64Array(64);
+      for (let i=0; i<terms.length; ++i) {
+        const left=terms[i];
+        norm+=2*mgMulC(left.q.weight,pf(left.R,left.I,4))[0];
+        for (let j=0; j<=i; ++j) {
+          const right=terms[j];
+          // Reversing four bra operators has even parity.
+          for (let a=0; a<4; ++a) {
+            for (let b=a+1; b<4; ++b) {
+              const k=8*a+b, h=4*a+b;
+              R[k]=-left.R[h]; I[k]=left.I[h];
+              R[k+36]=right.R[h]; I[k+36]=right.I[h];
+            }
+            for (let b=0; b<4; ++b) {
+              const k=8*a+4+b;
+              [R[k],I[k]]=dot(left.q,a,right.cross[b],true);
+            }
+          }
+          const w=mgMulC(conjugate(left.q.weight),right.q.weight);
+          norm+=(i===j ? 1 : 2)*mgMulC(w,pf(R,I,8))[0];
+        }
+      }
+      return norm;
     }
 
     let cachedGamma = null;
@@ -10362,12 +10966,14 @@ function createWidV7(kernelFactory) {
           augIm[i * W2 + j] += si;
         }
       }
+      let logDet = 0;
       for (let col = 0; col < n; ++col) {
         let piv = col, best = 0;
         for (let row = col; row < n; ++row) {
           const m = Math.hypot(augRe[row * W2 + col], augIm[row * W2 + col]);
           if (m > best) { best = m; piv = row; }
         }
+        logDet += Math.log2(best);
         if (piv !== col) {
           for (let k = 0; k < W2; ++k) {
             let t = augRe[col * W2 + k]; augRe[col * W2 + k] = augRe[piv * W2 + k]; augRe[piv * W2 + k] = t;
@@ -10410,6 +11016,19 @@ function createWidV7(kernelFactory) {
           }
         }
       }
+      if (hasInteracting && !smallProjection) {
+        // || |T> ||² = sqrt(det(I + T T†)). Keep alpha's phase.
+        const correction = pureQ.length ? projectedNorm(Kre, Kim, KTre, KTim) : 1;
+        const logScale = -logDet/4 - Math.log2(correction)/2;
+        const magnitude = Math.hypot(alphaRe, alphaIm);
+        if (!Number.isFinite(logScale) || !(magnitude > 0) || !Number.isFinite(magnitude)) {
+          throw new RangeError("Cannot normalize the projected Spinor state.");
+        }
+        alphaExp = Math.floor(logScale);
+        const scale = 2 ** (logScale - alphaExp);
+        alphaRe = alphaRe / magnitude * scale;
+        alphaIm = alphaIm / magnitude * scale;
+      }
       const Gamma = new Float64Array(W2 * W2);
       for (let p = 0; p < n; ++p) {
         const sp = r[p] ? -1 : 1;
@@ -10432,6 +11051,20 @@ function createWidV7(kernelFactory) {
       cachedGamma = Gamma;
       return Gamma;
     }
+
+    // For tiny registers with many quartics, summing all words is cheaper
+    // than evaluating every pair of quartic corrections.
+    const smallProjection = hasInteracting && n <= 8 && pureQ.length > 2 ** (n-2);
+    if (smallProjection) {
+      let mass = 0;
+      for (let x=0; x<2**n; ++x) mass += normSq(value(BigInt(x)));
+      if (!(mass > 0) || !Number.isFinite(mass)) {
+        throw new RangeError("Cannot normalize the projected Spinor state.");
+      }
+      alphaRe /= Math.sqrt(mass);
+      alphaIm /= Math.sqrt(mass);
+      normAlpha();
+    } else if (hasInteracting) getGamma();
 
     function exactSubsetLogMarginal(Gamma, qubits, bits) {
       const m = qubits.length, M = 2 * m, W2 = 2 * n;
@@ -10480,13 +11113,13 @@ function createWidV7(kernelFactory) {
     const rotationsCount = gates.filter(([op]) => op !== "barrier" && op !== "id").length;
     const workEst = BigInt(compiled.length) * BigInt(n * n);
     const phaseInfo = Object.freeze({
-      mode: "pfaffian", rotations: rotationsCount, fixed: 0, core: n, depth: 0,
+      mode: "pfaffian", backend:hasInteracting ? "quartic" : "matchgate", rotations: rotationsCount, fixed: 0, core: n, depth: 0,
       liveRank: 0, work: String(workEst), tableFree: true, pfaffian: rotationsCount,
     });
     const summary = Object.freeze({
       method: "signal", closed: true, rank: n, active: 0, required: 0, maxBits: null,
       phase: phaseInfo, pfaffian: rotationsCount, independent: 1, weighted: 0,
-      rotations: rotationsCount, omitted: 0, estimated: false, errorBound: 0,
+      rotations: rotationsCount, omitted: 0, estimated: hasInteracting, errorBound: hasInteracting ? null : 0,
     });
 
     // Single canonical determinant prefix-marginal Top-16 readout directly from Gamma (independent of candidateMode!):
@@ -10616,31 +11249,38 @@ function createWidV7(kernelFactory) {
       return out;
     }
 
-    return {summary, value, candidates};
+    return {summary, value, rawValue, candidates};
   }
 
   function oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits = 26) {
     const {n, gates, start} = circuit;
+    const folded = foldBasisControls(n,gates,start);
+    if (folded.word !== undefined) return basisProgram(n,folded);
+    if (maxBits === "pair") {
+      const program = pairProgram({...circuit,gates:folded.gates});
+      if (requireFull && program.summary.estimated) throw new RangeError("Bosonic Pair needs an estimate for this circuit.");
+      return program;
+    }
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
       const {n:data, marked, iterations} = amplification;
       const base = oracleProgram(amplification, maxBits, requireFull, candidateMode, cutwidthBits), target = base.value(marked);
       const summary = Object.freeze({...base.summary, method:"amplification", data,
-        marked, iterations, ancillas:n-data, errorBound:Math.min(2, (2*iterations+1)*(base.summary.errorBound || 0))});
+        marked, iterations, ancillas:n-data, errorBound:base.summary.errorBound === null ? null : Math.min(2, (2*iterations+1)*(base.summary.errorBound || 0))});
       const value = x => x >= bit(data) ? phaseResult(NIL,0) :
         scored(groverOutput(x === marked ? target : base.value(x), target, x === marked, iterations));
       return {summary, value, candidates: k => unique([marked, ...base.candidates(k)]).slice(0,k)};
     }
     const grover = groverReader({n, hidden:0}, gates, start);
     if (grover) return {summary:grover.summary, value:grover, candidates:grover.support};
-    if (maxBits === "pfaffian") return forcedSpinorProgram(circuit, cutwidthBits, requireFull);
+    if (maxBits === "pfaffian") return forcedSpinorProgram({...circuit,gates:folded.gates}, cutwidthBits, requireFull);
     const pfaffian = pfaffianRingProgram(circuit, maxBits);
     if (pfaffian) return pfaffian;
     return signalProgram(circuit, maxBits, requireFull, candidateMode);
   }
 
   function oracleInput(input, start, maxBits) {
-    if (maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" && maxBits !== "pfaffian" &&
+    if (maxBits !== "pair" && maxBits !== "auto" && maxBits !== "polynomial" && maxBits !== "phase" && maxBits !== "pfaffian" &&
         (!Number.isSafeInteger(maxBits) || maxBits < 0)) {
       throw new RangeError("Expected a nonnegative integer Oracle signal bit width");
     }
@@ -10665,6 +11305,7 @@ function createWidV7(kernelFactory) {
   // there depends on all earlier flips. This gives the triangular phase
   // polynomial below without materializing a quadratic matrix.
   function oracleEquation(input, address, {start = 0n, maxBits = "auto", bitAgnostic = false, requireFull = false} = {}) {
+    if (maxBits === "pair") maxBits = "auto";
     if (bitAgnostic) maxBits = "phase";
     const circuit = oracleInput(input, start, maxBits);
     const x = checkedAddress(circuit.n, address);
@@ -10745,7 +11386,7 @@ function createWidV7(kernelFactory) {
 
   // Explicit queries can start with source alone. The simulator can
   // reuse the parsed gates of compile_qasm without reading its factors.
-  function oracleReader(input, {start = 0n, maxBits = "auto", cutwidthBits = 26, requireFull = false, bitAgnostic = false, candidateMode} = {}) {
+  function oracleReader(input, {start = 0n, maxBits = "pfaffian", cutwidthBits = 26, requireFull = false, bitAgnostic = false, candidateMode} = {}) {
     if (bitAgnostic) maxBits = "phase";
     if (candidateMode !== undefined && !CANDIDATE_MODES.has(candidateMode)) {
       throw new RangeError("Expected candidateMode to be marginal, prefix or analytic");
@@ -10767,7 +11408,9 @@ function createWidV7(kernelFactory) {
           return formatEquation(x, new Cyclotomic(...result.exact.coefficients), [], result.exact, "");
         }
         const text = formatNumber(result.real, 17) + formatNumber(result.imag, 17, true) + "i";
-        return `A(${x}) ≈ ${text}` + (summary.estimated ?
+        if (summary.method === "basis") return `A(${x}) = ${text}`;
+        if (summary.normWarning) return `A(${x}) ≈ ${text}\nNorm warning: total probability before rescaling was 2^(${summary.logMass}).`;
+        return `A(${x}) ≈ ${text}` + (summary.phase?.backend === "quartic" ? "\nSpinor projection estimate." : summary.phase?.backend === "pair" ? "\nBosonic Pair estimate." : summary.estimated ?
           `\nEstimate with ${summary.omitted} of ${summary.rotations} residual rotations omitted.` : "");
       }
       const row = Object.freeze({address:x, summary, oneShot:() => result, toString});
@@ -12713,7 +13356,7 @@ function createWidV7(kernelFactory) {
   // Source queries always use the direct Oracle. Keep the older polynomial
   // algebra API for callers that explicitly work with reduced equations.
   function amplitudeReader(poly, options = {}) {
-    if (typeof poly === "string" || options.uncontracted) return oracleReader(poly, options);
+    if (typeof poly === "string" || options.uncontracted || (circuits.has(poly) && !Object.keys(options).length)) return oracleReader(poly, options);
     const {evaluate, project} = prepareReader(poly, options);
     const reader = checkedReader(poly, evaluate);
     reader.candidates = () => project(16);
@@ -13082,10 +13725,10 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
   const dialog = get("circuitDialog"), home = element.parentElement;
   const labels = {sdg: "S†", tdg: "T†", sxdg: "SX†", cu1: "U1", crz: "RZ", cp: "P", cy: "Y"};
   const palette = {
-    blue: ["#183768", "#548fff", "#d3e5ff"],
-    cyan: ["#0e405b", "#3bcdfa", "#b9f3ff"],
-    mint: ["#0d403e", "#43e3ad", "#acffe0"],
-    swap: ["#1b2d4d", "#85aaff", "#c1d9ff"],
+    blue: ["#164c3c", "#51edba", "#e4fff5"],
+    cyan: ["#203f43", "#8ddae0", "#ddfaff"],
+    mint: ["#1d302a", "#55d1a8", "#cbe0d9"],
+    swap: ["#3b3324", "#e7bd76", "#ffe4b0"],
   };
   let mode = "routed", model = null, zoom = 1, frame = 0;
   let visits = [], geometry = null;
@@ -13162,9 +13805,9 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         const buf = img.data;
         const bw = Math.max(1, Math.floor(dx)), bh = Math.max(1, Math.floor(dy));
         for (const [layer, , sites, , logical] of gates) {
-          const r = logical === null ? 0x4e : 0x48;
-          const g = logical === null ? 0x7a : 0xdc;
-          const b = logical === null ? 0xc2 : 0xb4;
+          const r = logical === null ? 0xe7 : 0x58;
+          const g = logical === null ? 0xbd : 0xcc;
+          const b = logical === null ? 0x76 : 0xa5;
           const px0 = Math.min(width - 1, Math.max(0, Math.floor(layer * dx)));
           const px1 = Math.min(width, px0 + bw);
           for (const site of sites) {
@@ -13181,7 +13824,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         ctx.putImageData(img, 0, 0);
       } else {
         for (const [layer, , sites, , logical] of gates) {
-          ctx.fillStyle = logical === null ? "#4e7ac2" : "#48dcb4";
+          ctx.fillStyle = logical === null ? "#e7bd76" : "#58cca5";
           for (const site of sites) {
             ctx.fillRect(Math.floor(layer * dx), Math.floor(site * dy),
               Math.max(1, Math.floor(dx)), Math.max(1, Math.floor(dy)));
@@ -13256,16 +13899,16 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
 
     for (let q = first; q <= last; ++q) {
       const cy = y(q);
-      wires += `<path d="M${left} ${cy}H${xEnd}" stroke="#324b68" stroke-width="1.25"/>`;
-      if (xEnd <= vw) wires += `<circle cx="${xEnd}" cy="${cy}" r="2.5" fill="#547697"/>`;
+      wires += `<path d="M${left} ${cy}H${xEnd}" stroke="#425851" stroke-width="1.25"/>`;
+      if (xEnd <= vw) wires += `<circle cx="${xEnd}" cy="${cy}" r="2.5" fill="#5b907e"/>`;
       const moved = mode === "routed" && entryLayer > 0;
       const logical = moved ? occupant(q, entryLayer) : q;
-      labelsSvg += `<text x="${compact ? 10 : 19}" y="${cy}" fill="#a4bddd" font-size="${compact ? 11 : 13}">q${logical}</text>`;
+      labelsSvg += `<text x="${compact ? 10 : 19}" y="${cy}" fill="#aad7c8" font-size="${compact ? 11 : 13}">q${logical}</text>`;
       if (!compact && moved) {
-        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="12" fill="#809ab9">s${q}</text>`;
+        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="12" fill="#86b3a4">s${q}</text>`;
       } else if (!compact) {
         const value = model.start[n - 1 - q];
-        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="13.5" fill="${value === "1" ? "#42eaba" : "#809ab9"}">|${value}⟩</text>`;
+        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="13.5" fill="${value === "1" ? "#54d8ac" : "#86b3a4"}">|${value}⟩</text>`;
       }
     }
 
@@ -13307,7 +13950,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         }
       } else if (min !== max) {
         const link = `M${x} ${y(min)}V${y(max)}`;
-        parts.push(line(link, "#091523", pen + 3), line(link, color));
+        parts.push(line(link, "#111b18", pen + 3), line(link, color));
       }
       if (name === "swap" || name === "cswap") {
         if (sites.length === 3) parts.push(dot(sites[0]));
@@ -13346,7 +13989,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     svg.setAttribute("width", vw);
     svg.setAttribute("height", vh);
     svg.setAttribute("aria-label", `${mode} circuit with ${n} qubits and ${depth} layers`);
-    svg.innerHTML = `<g dominant-baseline="central">${wires}${symbols}${ox ? `<rect width="${left}" height="${vh}" fill="#0a1220"/>` : ""}${labelsSvg}</g>`;
+    svg.innerHTML = `<g dominant-baseline="central">${wires}${symbols}${ox ? `<rect width="${left}" height="${vh}" fill="#101a17"/>` : ""}${labelsSvg}</g>`;
   }
 
   function redraw() {
@@ -13481,7 +14124,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     }
     ribbons += `<path d="${d}" stroke="url(#spectrum)" opacity="${.22 + .21 * (i/16)}" fill="none" stroke-width=".78"/>`;
   }
-  wave.innerHTML = `<defs><linearGradient id="spectrum"><stop stop-color="#4085ff" stop-opacity="0"/><stop offset=".27" stop-color="#388aff"/><stop offset=".54" stop-color="#32c9fe"/><stop offset=".75" stop-color="#25daa7"/><stop offset="1" stop-color="#34eeb7" stop-opacity="0"/></linearGradient></defs>${ribbons}`;
+  wave.innerHTML = `<defs><linearGradient id="spectrum"><stop stop-color="#55eab8" stop-opacity="0"/><stop offset=".27" stop-color="#4ee9b5"/><stop offset=".54" stop-color="#48e8b3"/><stop offset=".75" stop-color="#39c697"/><stop offset="1" stop-color="#48daa9" stop-opacity="0"/></linearGradient></defs>${ribbons}`;
 
   const presets = [
     ["Ring interference", 5, engine._EXAMPLE],
@@ -13855,13 +14498,18 @@ h q[23];
     return {label, log};
   }
   function amplitudeMarkup(z) {
-    const [, re, op, im] = /^(.*?)([+-])([^+-]*?(?:e[+-]\d+)?)i$/.exec(z) || [];
+    const [, re, imaginary] = complexParts.exec(z) || [];
     if (!re) return escape(z);
+    const op = imaginary[0], im = imaginary.slice(1);
     return `${re}<span class="operator">${op === "-" ? "−" : "+"}</span><span class="imaginary">${im}i</span>`;
   }
   function oracleMethod(row) {
     if (!row) return "Pending";
     const {method, estimated, omitted, rotations, weighted, joint, baked, phase} = row.summary;
+    if (method === "basis") return "Deterministic basis state";
+    if (phase?.backend === "pair-exact") return "Bosonic Pair · exact blocks";
+    if (phase?.backend === "quartic") return "Spinor projection estimate";
+    if (phase?.backend === "pair") return "Bosonic Pair estimate";
     if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
     if (method === "grover") return "Verified Grover circuit";
     if (method === "amplification") return "Verified amplification";
@@ -13873,6 +14521,18 @@ h q[23];
     return row.exact ? "Exact scalar" : "Direct numerical amplitude";
   }
   function estimateNotice(summary) {
+    if (summary.normWarning) {
+      const p = summary.totalProbability;
+      const mass = p > 0 && Number.isFinite(p) ? p.toPrecision(8) : "2^(" + summary.logMass.toFixed(3) + ")";
+      return `Norm warning · Total probability was ${mass} before renormalization. Amplitudes may be inaccurate.`;
+    }
+    if (summary.phase?.backend === "quartic") return "Spinor projection estimate · Normalized probabilities. Phase and probability may be inaccurate.";
+    if (summary.phase?.backend === "pair") {
+      if (summary.totalProbability != null) return "Bosonic Pair estimate · Full norm checked. Fidelity is unknown.";
+      const {normSamples, normSpread} = summary.phase;
+      const warning = normSpread == null || normSpread > 0.1 ? "Normalization is uncertain." : "Normalization is sampled.";
+      return `Bosonic Pair estimate · ${normSamples} samples · ${warning} Full norm unverified.`;
+    }
     const method = summary.phase?.tableFree ? "phase polynomial" : `${summary.active} active bits`;
     return `Estimate · ${method} · ${summary.omitted} of ${summary.rotations} residual rotations omitted. Phase and probability may be inaccurate.`;
   }
@@ -13888,6 +14548,61 @@ h q[23];
     // Stable ties retain their original query order.
     return rows.sort((a, b) => engine.compareProbabilityText(probabilityOf(b), probabilityOf(a)));
   }
+  let display = "table";
+  // Scale in log space so even values below Number.MIN_VALUE stay visible.
+  const complexParts = /^([+-]?[\d.]+(?:e[+-]?\d+)?)([+-][\d.]+(?:e[+-]?\d+)?)i$/i;
+  function componentSize(text, peak) {
+    const [c,e = 0] = text.split(/e/i);
+    if (!Number(c) || !Number.isFinite(peak)) return 0;
+    return Math.sign(Number(c))*Math.min(1,10**(Math.log10(Math.abs(Number(c))) + Number(e) - peak));
+  }
+  function components(z, peak) {
+    const match = complexParts.exec(z);
+    return match ? [componentSize(match[1],peak),componentSize(match[2],peak)] : [];
+  }
+  function inlineBars(z, peak) {
+    const bars = components(z,peak).map(v =>
+      `<i style="left:${50+50*Math.min(0,v)}%;width:${50*Math.abs(v)}%"></i>`).join("");
+    return `<span class="signed-bars" aria-hidden="true">${bars}</span>`;
+  }
+  function plotRows(rows, peak) {
+    const magnitude = display === "magnitude";
+    const plot = $("ampPlot");
+    plot.classList.toggle("magnitude",magnitude);
+    const top = Number.isFinite(peak) ? Math.floor(peak) : 0;
+    const scale = !Number.isFinite(peak) ? "0" : top < -3 ?
+      (10**(peak-top)).toFixed(2)+"e"+top : (10**peak).toPrecision(3);
+    const axis = magnitude ? [scale,"0"] : [scale,"0","−"+scale];
+    plot.innerHTML = '<div class="scale">'+axis.map(t=>`<span>${t}</span>`).join("")+'</div><div class="series">'+
+      rows.map(([x],i)=>{
+        const row = results?.full[i] ?? partial.get(x)?.full[0];
+        if (!row) return '<span></span>';
+        const [re,im] = components(row[2],peak);
+        const values = magnitude ? [Math.hypot(re,im)] : [re,im];
+        const bars = values.map(v=>{
+          const size = (magnitude ? 100 : 50) * Math.min(1,Math.abs(v));
+          return `<i style="bottom:${magnitude ? 0 : v<0 ? 50-size : 50}%;height:${size}%"></i>`;
+        }).join("");
+        const label = `Address ${x} · ${row[2]} · ${probabilityData(row[3]).label}`;
+        return `<button data-address="${x}" title="${label}" aria-label="${label}">${bars}<span>${shortAddress(x)}</span></button>`;
+      }).join("")+'</div>';
+  }
+  $("ampPlot").onclick = event => {
+    const bar = event.target.closest("[data-address]");
+    if (bar) inspect(bar.dataset.address);
+  };
+  for (const button of $("ampTools").querySelectorAll("button")) {
+    button.onclick = () => {
+      display = button.dataset.display;
+      for (const item of button.parentNode.children) item.setAttribute("aria-pressed", String(item === button));
+      $("ampTable").hidden = display !== "table";
+      $("ampPlot").hidden = display === "table";
+      $("ampTools").querySelector(".bar-key").innerHTML = display === "magnitude" ?
+        "<span>Magnitude |A|</span>" : "<span>Real</span><span>Imaginary</span>";
+      renderRows();
+      view();
+    };
+  }
   function renderRows() {
     if (!results && candidates.length && candidates.every(([x]) => partial.has(x))) {
       // Keep the original list for the oracle's query indices, including
@@ -13900,6 +14615,8 @@ h q[23];
     $("probabilityHeading").setAttribute("aria-sort", results || rankedCandidates ? "descending" : "none");
     const peak = results?.full.length ? probabilityData(results.full[0][3]).log :
       Math.max(-Infinity, ...Array.from(partial.values(), row => probabilityData(row.full[0][3]).log));
+    $("ampTools").hidden = !(results?.full.length || partial.size);
+    if (display !== "table") plotRows(rows, peak/2);
     $("ampRows").innerHTML = rows.map(([x, bits, amp], i) => {
       const addr = shortAddress(x);
       const start = `<tr data-row="${i}">
@@ -13912,7 +14629,8 @@ h q[23];
       }
       const {label, log} = probabilityData((results?.full[i] ?? done.full[0])[3]);
       const width = log === -Infinity ? 0 : Math.min(100, 100 * 10 ** (log - peak));
-      return start + `<td>${amplitudeMarkup(amp ?? done.short[0][2])}</td>
+      const fullAmp = (results?.full[i] ?? done.full[0])[2];
+      return start + `<td><div class="amp-number">${inlineBars(fullAmp,peak/2)}<span>${amplitudeMarkup(amp ?? done.short[0][2])}</span></div></td>
         <td><div class="prob"><div class="track"><div class="fill" style="width:${width}%"></div></div><span class="percent">${label}</span></div></td></tr>`;
     }).join("");
     $("badge").hidden = !rows.length;
@@ -13975,7 +14693,8 @@ h q[23];
       current === "positions" ? compiled?.listing.length : parts;
     setExportEnabled();
     $("inspect").disabled = !compiled;
-    $("scoreInfo").hidden = !candidates?.length || Boolean(results && !results.summary.estimated);
+    $("scoreInfo").classList.toggle("norm-warning", Boolean(results?.summary.normWarning));
+    $("scoreInfo").hidden = !candidates?.length || Boolean(results && !results.summary.estimated && !results.summary.normWarning);
     const empty = $("resultEmpty");
     empty.hidden = Boolean(hasResult);
     if (!hasResult && !empty.classList.contains("error")) {
@@ -13987,7 +14706,8 @@ h q[23];
     if (current === "amps") caption.textContent = candidates && !results ?
       (rankedCandidates ? "Highest probability first · Select a row to inspect its amplitude." :
         "Candidate order · Results sort by probability when complete.") :
-      "Up to 16 candidates · Qubit 0 is the rightmost bit.";
+      display === "table" ? "Bars scale to the largest magnitude and probability shown. Select a row to inspect." :
+      "Basis addresses · Select a bar to inspect its amplitude.";
     if (current === "positions") caption.textContent = "The first 16 Walsh factors in storage order.";
     if (current === "polynomial") caption.innerHTML =
       '<span class="output-sign">z</span> &nbsp;Output signs &nbsp;&nbsp; <span class="hidden-sign">u</span> &nbsp;Hidden signs';
@@ -14049,6 +14769,8 @@ h q[23];
     busy(false);
     $("resultEmpty").className = "empty";
     $("badge").hidden = true;
+    $("ampTools").hidden = true;
+    $("ampPlot").replaceChildren();
     for (const id of stats) $(id).textContent = "–";
     for (const id of ["ampRows", "factorRows", "expression"]) $(id).replaceChildren();
     for (const el of document.querySelectorAll(".scroll-table, #polynomial")) el.scrollTo(0, 0);
@@ -14079,9 +14801,17 @@ h q[23];
     if (syncBitsFromPreset && /^\d+$/.test(mode) && $("cutwidthBits")) {
       $("cutwidthBits").value = mode;
     }
-    $("allowEstimates").disabled = mode === "phase" || mode === "pfaffian";
-    if ($("candidateMode")) $("candidateMode").disabled = mode === "pfaffian";
-    if ($("cutwidthBits")) $("cutwidthBits").disabled = mode === "auto" || mode === "phase";
+    const estimates = $("allowEstimates");
+    if (mode === "pair") {
+      estimates.dataset.previous ??= String(estimates.checked);
+      estimates.checked = true;
+    } else if (estimates.dataset.previous !== undefined) {
+      estimates.checked = estimates.dataset.previous === "true";
+      delete estimates.dataset.previous;
+    }
+    $("allowEstimates").disabled = mode === "pair" || mode === "phase";
+    if ($("candidateMode")) $("candidateMode").disabled = mode === "pair" || mode === "pfaffian";
+    if ($("cutwidthBits")) $("cutwidthBits").disabled = mode === "pair" || mode === "auto" || mode === "phase";
   }
   $("signalBits").onchange = () => {
     syncOracleControls(true);
@@ -14098,7 +14828,7 @@ h q[23];
     };
   }
   $("signalBits").value = "pfaffian";
-  $("allowEstimates").checked = false;
+  $("allowEstimates").checked = true;
   syncOracleControls(false);
   if ($("candidateMode")) $("candidateMode").onchange = onEdit;
   $("allowEstimates").onchange = onEdit;
@@ -14120,7 +14850,7 @@ h q[23];
       renderRows();
       $("ampHeading").textContent = data.summary.estimated ? "Est. amplitude" : "Amplitude";
       $("probabilityHeading").textContent = data.summary.estimated ? "Est. probability" : "Probability";
-      $("scoreText").textContent = data.summary.estimated ? estimateNotice(data.summary) : "Reading amplitudes…";
+      $("scoreText").textContent = data.summary.estimated || data.summary.normWarning ? estimateNotice(data.summary) : "Reading amplitudes…";
       message(`Reading ${candidates.length} amplitudes…`, "busy", duration(data.elapsed));
     } else if (data.type === "equation") {
       if (!compiled) return;
@@ -14217,7 +14947,9 @@ h q[23];
   }
   function showEquation({summary, text}) {
     const {method} = summary;
-    $("equationInfo").textContent = summary.estimated ? estimateNotice(summary) :
+    $("equationInfo").textContent = summary.estimated || summary.normWarning ? estimateNotice(summary) :
+      summary.method === "basis" ? "Deterministic basis state · No hidden signs" :
+      summary.phase?.backend === "pair-exact" ? "Bosonic Pair · exact block evolution" :
       method === "amplification" ?
       `Verified amplitude amplification · target ${summary.marked} · ${summary.iterations} iteration(s) · ${summary.ancillas} restored workspace qubits` :
       method === "grover" ?
@@ -14317,14 +15049,14 @@ h q[23];
     const mode = $("signalBits").value;
     const bits = readCutwidthBits();
     const candidateMode = $("candidateMode")?.value;
-    const maxBits = mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode :
+    const maxBits = mode === "pair" || mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode :
       (mode === "bits" ? bits : Number(mode));
     return oracleSession ??= createAmplitudeOracle(engine, source.value,
       engine.parseBasis(basis.value.trim()), updateOracle, receive,
       {maxBits,
         ...(mode === "pfaffian" ? {cutwidthBits: bits} : {}),
-        requireFull:mode === "phase" || mode === "pfaffian" || !$("allowEstimates").checked,
-        ...(candidateMode && mode !== "pfaffian" ? {candidateMode} : {})});
+        requireFull:mode !== "pair" && (mode === "phase" || !$("allowEstimates").checked),
+        ...(candidateMode && mode !== "pair" && mode !== "pfaffian" ? {candidateMode} : {})});
   }
   function queryOracle(words, mode = "manual") {
     try {
@@ -14383,7 +15115,7 @@ h q[23];
       count + " / " + oracleTargets.length + " addresses · " + (done ? "Oracle complete" : paused ? "Query to resume" : stage) +
       (ranked ? " · Highest probability first" : "");
     $("oracleMeta").textContent = `${n} qubits · input ${start}` +
-      (summary?.estimated ? " · " + estimateNotice(summary) :
+      (summary?.estimated || summary?.normWarning ? " · " + estimateNotice(summary) :
         summary?.phase?.tableFree ? " · Phase polynomial · all rotations retained" : "");
     $("oracleStop").hidden = !session.busy;
     $("oracleOrder").hidden = !done || count < 2;
@@ -14393,11 +15125,12 @@ h q[23];
     $("oracleProbability").textContent = summary?.estimated ? "Est. probability" : "Probability";
     $("oracleProbability").setAttribute("aria-sort", ranked ? "descending" : "none");
     $("copyOracle").disabled = $("saveOracle").disabled = !count;
+    const peak = Math.max(-Infinity,...oracleTargets.map(x=>rows.has(x) ? probabilityData(rows.get(x).full[3]).log : -Infinity))/2;
     $("oracleRows").innerHTML = oracleTableRows().map(([i, x]) => {
       const z = rows.get(x);
       let text = error ? "Interrupted" : paused ? "Stopped" : current === x ? "Evaluating…" : "Queued";
       if (z) {
-        text = amplitudeMarkup(z.full[2]) + "<small>" + oracleMethod(z) + "</small>";
+        text = inlineBars(z.full[2],peak) + amplitudeMarkup(z.full[2]) + "<small>" + oracleMethod(z) + "</small>";
         if (z.exact) text += "<small>Exact · " + exactAmplitude(z.exact) + "</small>";
       }
       const probability = z ? probabilityData(z.full[3]).label : "—";

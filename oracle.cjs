@@ -8,7 +8,7 @@ function query(reader, targets, json) {
   const {method, estimated, active, required, maxBits, rank, independent, weighted, rotations, omitted, errorBound, phase} = reader.summary;
   const path = {kind:estimated ? "estimate" : "direct", method, active, required, maxBits, rank, independent,
     weighted, rotations, omitted, errorBound, phase};
-  const label = estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
+  const label = method === "basis" ? "Deterministic basis state" : phase?.backend === "pair-exact" ? "Bosonic Pair (exact blocks)" : phase?.backend === "quartic" ? "Spinor projection estimate" : phase?.backend === "pair" ? "Bosonic Pair estimate" : estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
     method === "signal" ? (phase ? (phase.mode === "pfaffian" ? "Spinor Pfaffian" : phase.mode === "polynomial" ? "Polynomial" : "Full sum") : "Direct") :
     method === "grover" ? "Verified Grover" : "Verified amplification";
   if (!json) {
@@ -55,7 +55,7 @@ async function main() {
       "  --equation       Export every phase and mask for one address (also supports --json)\n" +
       "  --plan           Inspect the phase calculation without summing the branches\n" +
       "  --history MASK   Inspect one full branch sign at one address (bit 0 selects row 1)\n" +
-      "  Default          Spinor Pfaffian contraction (up to --cutwidth-bits N, default 26 = 1 GiB)\n" +
+      "  Default          Spinor Pfaffian with normalized projection when needed\n" +
       "  --pfaffian       Force ring-routed Spinor Pfaffian contraction explicitly\n" +
       "  --cutwidth-bits  Active cutwidth bit budget for Spinor Pfaffian (any nonnegative integer, default: 26)\n" +
       "  --auto           Polynomial Pauli conjugation (can return labeled estimates)\n" +
@@ -81,8 +81,8 @@ async function main() {
   if ([bitAgnostic, explicitAuto, !!values.pfaffian, hasMaxBits && !values.pfaffian].filter(Boolean).length > 1) {
     throw Error("Choose at most one of --pfaffian, --auto, --bit-agnostic or --max-bits.");
   }
-  const pfaffian = !!values.pfaffian || (!isEquationMode && !bitAgnostic && !explicitAuto && !hasMaxBits);
-  const maxBits = pfaffian ? "pfaffian" : explicitAuto ? "auto" : hasMaxBits ? Number(values["max-bits"]) : undefined;
+  const pfaffian = !!values.pfaffian;
+  const maxBits = pfaffian ? "pfaffian" : explicitAuto ? "auto" : hasMaxBits ? Number(values["max-bits"]) : isEquationMode ? "auto" : "pfaffian";
   const cutwidthBits = values["cutwidth-bits"] !== undefined ? Number(values["cutwidth-bits"]) :
     (values.pfaffian && hasMaxBits ? Number(values["max-bits"]) : 26);
   const candidateMode = values["candidate-mode"];
