@@ -67,7 +67,7 @@
       </div>
       <div class="oracle-settings">
         <div class="mode-field"><label for="signalBits">Oracle mode</label>
-        <select id="signalBits" autocomplete="off" title="Bosonic Pair computes amplitudes using symbolic blocks and labels compressed results as estimates. Allow estimates applies only to candidate selection in this mode. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+        <select id="signalBits" autocomplete="off" title="Bosonic Pair evaluates symbolic coefficients and labels results with approximate signs as estimates. Allow estimates applies only to candidate selection in this mode. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
           <option value="pair">Bosonic Pair</option>
           <option value="pfaffian" selected>Spinor Pfaffian</option>
           <option value="auto">Auto</option>
@@ -296,7 +296,8 @@
       <p>Amplitudes shows up to 16 candidate addresses. Select a row or bar to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
       <p>In the table, mint bars show real components and gold bars show imaginary components. Negative values extend left of zero. Components plots both parts around zero, and Magnitude plots |A|. Amplitude bars share a scale set by the largest displayed magnitude. Probability is |A|².</p>
       <p>Arch folds known input bits into controlled gates before forming hidden signs. The circuit diagram retains the original gates. Reversible X, CX and CCX circuits on a basis input have a single output with probability 1.</p>
-      <p>Bosonic Pair uses symbolic blocks. It compresses large polynomials and labels the resulting amplitudes and probabilities as estimates. Magnitudes and phases can differ substantially from the exact values. Allow estimates changes only candidate selection. Check it for Spinor’s fast prefix search and peak refinement. Clear it to rank small sets of address parities exhaustively or search with more terms. Both searches can miss peaks on large circuits. The Bits budget has no effect in this mode.</p>
+      <p>Bosonic Pair combines equivalent rotations and evaluates the symbolic product at the requested address. A corrected projection restores all sign interactions. If some signs remain approximate, the result is labeled as an estimate. Phase and magnitude can be far off even when total probability is one.</p>
+      <p>In Bosonic Pair, Allow estimates changes only candidate selection. Check it for Spinor’s fast prefix search and peak refinement. Clear it to rank addresses using the block’s own parity and shift expressions. Both searches can miss peaks on large circuits. The Bits budget has no effect in this mode.</p>
       <h3>Amplitude oracle</h3>
       <p>Choose Oracle to query up to 16 addresses, even before running a simulation. Arch prepares one reader from the original gates and shares its values with the inspector and simulation.</p>
       <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. Estimates can come from projection, sampling or omitted rotations. Its phase and probability can differ substantially from those of the input circuit.</p>

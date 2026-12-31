@@ -8,8 +8,10 @@ function query(reader, targets, json) {
   const {method, estimated, active, required, maxBits, rank, independent, weighted, rotations, omitted, errorBound, phase} = reader.summary;
   const path = {kind:estimated ? "estimate" : "direct", method, active, required, maxBits, rank, independent,
     weighted, rotations, omitted, errorBound, phase};
-  const label = method === "basis" ? "Deterministic basis state" : phase?.backend === "pair-exact" ? "Bosonic Pair (exact blocks)" :
-    phase?.backend === "pair-symbolic" ? "Bosonic Pair (compressed symbolic estimate)" :
+  const label = method === "basis" ? "Deterministic basis state" :
+    phase?.backend === "pair-exact" && phase.correctionDirections ? "Bosonic Pair (corrected projection)" :
+    phase?.backend === "pair-exact" ? "Bosonic Pair (exact blocks)" :
+    phase?.backend === "pair-symbolic" ? "Bosonic Pair (symbolic estimate)" :
     phase?.backend === "quartic" ? "Spinor projection estimate" : phase?.backend === "pair" ? "Bosonic Pair estimate" : estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
     method === "signal" ? (phase ? (phase.mode === "pfaffian" ? "Spinor Pfaffian" : phase.mode === "polynomial" ? "Polynomial" : "Full sum") : "Direct") :
     method === "grover" ? "Verified Grover" : "Verified amplification";
@@ -64,8 +66,8 @@ async function main() {
       "  --bit-agnostic   Phase (full sum) retains every rotation and can take exponential time\n" +
       "  --candidate-mode prefix|marginal|analytic polynomial top-16 readout (default: prefix)\n" +
       "  --max-bits N     Request the direct coefficient tables explicitly (any nonnegative integer)\n" +
-      "  --max-bits pair  Bosonic Pair symbolic blocks (compressed amplitudes are estimates)\n" +
-      "  --require-full   For Bosonic Pair, use a wider candidate search. Otherwise disallow estimates\n" +
+      "  --max-bits pair  Bosonic Pair symbolic coefficients (approximate signs produce estimates)\n" +
+      "  --require-full   For Bosonic Pair, change only the candidate search. Otherwise disallow estimates\n" +
       "Optional readout modes are --readout, --block or --decode readout.json");
     if (!values.help) process.exitCode = 1;
     return;

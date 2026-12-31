@@ -431,8 +431,9 @@ h q[23];
     if (!row) return "Pending";
     const {method, estimated, omitted, rotations, weighted, joint, baked, phase} = row.summary;
     if (method === "basis") return "Deterministic basis state";
-    if (phase?.backend === "pair-exact") return "Bosonic Pair · exact blocks";
-    if (phase?.backend === "pair-symbolic") return "Bosonic Pair · compressed symbolic estimate";
+    if (phase?.backend === "pair-exact") return phase.correctionDirections ?
+      "Bosonic Pair · corrected projection" : "Bosonic Pair · exact blocks";
+    if (phase?.backend === "pair-symbolic") return "Bosonic Pair · symbolic estimate";
     if (phase?.backend === "quartic") return "Spinor projection estimate";
     if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
     if (method === "grover") return "Verified Grover circuit";
@@ -452,9 +453,8 @@ h q[23];
     }
     if (summary.phase?.backend === "quartic") return "Spinor projection estimate · Normalized probabilities. Phase and probability may be inaccurate.";
     if (summary.phase?.backend === "pair-symbolic") {
-      const log = summary.phase.retainedLog2;
-      const weight = log == null ? "" : ` Squared norm before normalization was 2^(${log.toFixed(2)}).`;
-      return `Bosonic Pair estimate · Compressed symbolic polynomial.${weight} Phase and magnitude may be far off.`;
+      const count = summary.phase.approximatedSigns;
+      return `Bosonic Pair estimate · ${count.toLocaleString()} approximate sign interactions. Phase and magnitude may be far off.`;
     }
     const method = summary.phase?.tableFree ? "phase polynomial" : `${summary.active} active bits`;
     return `Estimate · ${method} · ${summary.omitted} of ${summary.rotations} residual rotations omitted. Phase and probability may be inaccurate.`;
@@ -769,6 +769,7 @@ h q[23];
       $("ampHeading").textContent = data.summary.estimated ? "Est. amplitude" : "Amplitude";
       $("probabilityHeading").textContent = data.summary.estimated ? "Est. probability" : "Probability";
       $("scoreText").textContent = data.summary.estimated || data.summary.normWarning ? estimateNotice(data.summary) :
+        data.summary.phase?.correctionDirections ? "Bosonic Pair restored all projected signs. The search estimates which addresses to show." :
         data.summary.candidateSource ? "Bosonic Pair estimates which addresses to show. It computes each amplitude and probability with exact blocks." :
         "Reading amplitudes…";
       message(`Reading ${candidates.length} amplitudes…`, "busy", duration(data.elapsed));
@@ -871,6 +872,7 @@ h q[23];
     const {method} = summary;
     $("equationInfo").textContent = summary.estimated || summary.normWarning ? estimateNotice(summary) :
       summary.method === "basis" ? "Deterministic basis state · No hidden signs" :
+      summary.phase?.correctionDirections ? "Bosonic Pair · corrected projection · all sign interactions restored" :
       summary.phase?.backend === "pair-exact" ? "Bosonic Pair · exact block evolution" :
       method === "amplification" ?
       `Verified amplitude amplification · target ${summary.marked} · ${summary.iterations} iteration(s) · ${summary.ancillas} restored workspace qubits` :
@@ -1020,7 +1022,7 @@ h q[23];
       percent.textContent = "…";
     } else {
       bar.value = fraction;
-      percent.textContent = Math.floor(100*fraction) + "%";
+      percent.textContent = fraction > 0 && fraction < 0.01 ? "<1%" : Math.floor(100*fraction) + "%";
     }
   }
   function updateOracle(session, progressOnly = false) {

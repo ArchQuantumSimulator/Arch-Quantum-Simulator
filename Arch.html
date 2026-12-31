@@ -1179,7 +1179,7 @@ tbody tr:hover,tbody tr:focus-within { background: #192d27; }
       </div>
       <div class="oracle-settings">
         <div class="mode-field"><label for="signalBits">Oracle mode</label>
-        <select id="signalBits" autocomplete="off" title="Bosonic Pair computes amplitudes using symbolic blocks and labels compressed results as estimates. Allow estimates applies only to candidate selection in this mode. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+        <select id="signalBits" autocomplete="off" title="Bosonic Pair evaluates symbolic coefficients and labels results with approximate signs as estimates. Allow estimates applies only to candidate selection in this mode. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
           <option value="pair">Bosonic Pair</option>
           <option value="pfaffian" selected>Spinor Pfaffian</option>
           <option value="auto">Auto</option>
@@ -1408,7 +1408,8 @@ tbody tr:hover,tbody tr:focus-within { background: #192d27; }
       <p>Amplitudes shows up to 16 candidate addresses. Select a row or bar to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
       <p>In the table, mint bars show real components and gold bars show imaginary components. Negative values extend left of zero. Components plots both parts around zero, and Magnitude plots |A|. Amplitude bars share a scale set by the largest displayed magnitude. Probability is |A|².</p>
       <p>Arch folds known input bits into controlled gates before forming hidden signs. The circuit diagram retains the original gates. Reversible X, CX and CCX circuits on a basis input have a single output with probability 1.</p>
-      <p>Bosonic Pair uses symbolic blocks. It compresses large polynomials and labels the resulting amplitudes and probabilities as estimates. Magnitudes and phases can differ substantially from the exact values. Allow estimates changes only candidate selection. Check it for Spinor’s fast prefix search and peak refinement. Clear it to rank small sets of address parities exhaustively or search with more terms. Both searches can miss peaks on large circuits. The Bits budget has no effect in this mode.</p>
+      <p>Bosonic Pair combines equivalent rotations and evaluates the symbolic product at the requested address. A corrected projection restores all sign interactions. If some signs remain approximate, the result is labeled as an estimate. Phase and magnitude can be far off even when total probability is one.</p>
+      <p>In Bosonic Pair, Allow estimates changes only candidate selection. Check it for Spinor’s fast prefix search and peak refinement. Clear it to rank addresses using the block’s own parity and shift expressions. Both searches can miss peaks on large circuits. The Bits budget has no effect in this mode.</p>
       <h3>Amplitude oracle</h3>
       <p>Choose Oracle to query up to 16 addresses, even before running a simulation. Arch prepares one reader from the original gates and shares its values with the inspector and simulation.</p>
       <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. Estimates can come from projection, sampling or omitted rotations. Its phase and probability can differ substantially from those of the input circuit.</p>
@@ -5594,16 +5595,13 @@ function createWidV7(kernelFactory) {
   // =========================================================================
   // Wide-Factor Mechanism 2 ("marginal"): Walsh u -> z Marginalization + Parseval
   // =========================================================================
-  // Forward-evolve the compressed Walsh polynomial of `subOps` directly in the
-  // factor's local coordinates (summing out internal rotation branch signs u_j
-  // at each gate and keeping the top-M Walsh monomials), then decode top-k
-  // addresses via exact Parseval subcube marginalization sum_beta |C_beta|^2!
-  function sparseRotationTerms(subOps, {rescale = false, maxTerms = 256, meter, onRescale} = {}) {
+  // Coarse prefix-search weights only. These terms never enter a Bosonic
+  // Pair amplitude, its normalization, or its detailed candidate search.
+  function sparseRotationTerms(subOps, {rescale = false} = {}) {
+    const maxTerms = 256;
     // Merge coincident Walsh monomials coherently before compression.
     let state = new Map([[0n, [1, 0]]]);
-    let step = 0n;
     for (const {x, z, k, theta} of subOps) {
-      meter?.tick(step++);
       const [c, sine] = sincos(theta / 2);
       if (!x) {
         const s = (k & 2) ? -sine : sine;
@@ -5637,7 +5635,6 @@ function createWidV7(kernelFactory) {
         // Keep relative weights representable over long products.
         if (rescale && Math.hypot(...arr[0][1]) < 2**-256) {
           for (const [,v] of arr) { v[0] *= 2**256; v[1] *= 2**256; }
-          onRescale?.(256);
         }
         state = new Map(arr);
       } else {
@@ -9073,14 +9070,18 @@ function createWidV7(kernelFactory) {
     const summary = Object.freeze({...program.summary,rotations:ops.length,
       ...(estimateCandidates ? {candidateSource:"spinor-search"} : {})});
     if (!permutes) return {...program,summary};
+    function internal(x) {
+      for (let j=suffix.length-1; j>=0; --j) {
+        const gate = suffix[j];
+        x ^= gate.inverse[index(x,gate)];
+      }
+      return x;
+    }
     return {
       summary,
+      evaluationGroup:x => program.evaluationGroup(internal(x)),
       value(x,progress) {
-        for (let j=suffix.length-1; j>=0; --j) {
-          const gate = suffix[j];
-          x ^= gate.inverse[index(x,gate)];
-        }
-        return program.value(x,progress);
+        return program.value(internal(x),progress);
       },
       candidates(k) {
         return program.candidates(k).map(external);
@@ -9138,8 +9139,9 @@ function createWidV7(kernelFactory) {
       blocks.get(groups[qs[0]]).push([op,qs.map(q => local[q]),angle]);
     }
     const states = Array.from(blocks, ([wires,ops]) => symbolicPairBlock(wires,ops,start));
-    const norm = pairNorm(states.reduce((sum,block) => sum + block.logMass,0));
-    const scale = norm.normWarning ? 2**(-norm.logMass/2) : 1;
+    // The self sign makes every factor a rotation even if a cross sign
+    // changes. Its squared norm is cos²(t/2) + sin²(t/2) = 1 symbolically.
+    const norm = pairNorm(0);
     let totalWork;
     function value(x,progress) {
       // Cached symbolic products count as complete when reached.
@@ -9148,7 +9150,7 @@ function createWidV7(kernelFactory) {
         totalWork ??= states.reduce((sum,block) => sum + block.work(),0n);
         meter = amplitudeMeter(totalWork,progress);
       }
-      let z = complex(scale,0);
+      let z = cone;
       for (const block of states) {
         z = phaseMul(z,block.value(x,meter));
         if (z === czero) break;
@@ -9164,54 +9166,443 @@ function createWidV7(kernelFactory) {
       return top.map(([,x]) => x);
     }
     // "work" counts logical block entries, regardless of storage.
-    const compressed = states.filter(block => block.compressed);
-    const estimated = compressed.length > 0;
+    const projectedSigns = states.reduce((sum,b) => sum+b.projected,0);
+    const correctionDirections = states.reduce((max,b) => Math.max(max,b.corrections),0);
+    const approximatedSigns = states.reduce((sum,b) => sum+b.changed,0);
+    const estimated = approximatedSigns !== 0;
+    // State 2-norm errors add across unit-norm tensor factors. Report
+    // only bounds tighter than the trivial distance of two unit vectors.
+    const error = states.reduce((sum,b) => sum+b.error,0);
+    const errorBound = !estimated ? 0 : error > 0 && error < 2 ? error : null;
     const phase = Object.freeze({mode:"pair",blocks:states.length,work:String(entries),symbolic:true,
-      ...(!estimated ? {backend:"pair-exact",normMethod:"unitarity"} :
-        {backend:"pair-symbolic",normMethod:"parseval",maxTerms:PAIR_TERMS}),
-      // The polynomial is built on first use. Its squared norm before
-      // normalization measures compression loss, not circuit fidelity.
-      get retainedLog2() {
-        if (estimated && compressed.every(b => b.retainedLog2 !== undefined)) {
-          return compressed.reduce((sum,b) => sum + b.retainedLog2,0);
-        }
-      }});
+      backend:estimated ? "pair-symbolic" : "pair-exact",normMethod:"unitarity",
+      projectedSigns,correctionDirections,approximatedSigns});
     const summary = Object.freeze({method:"signal",phase,rank:n,active:0,required:0,maxBits:null,
       ...(!estimateCandidates && states.some(b => b.search) ? {candidateSource:"pair-search"} : {}),
-      rotations:gates.length,omitted:0,estimated,errorBound:estimated ? null : 0,...norm});
-    return {value,candidates,summary};
+      rotations:gates.length,omitted:0,estimated,errorBound,...norm});
+    // Addresses in the same group can reuse each block's last evaluation.
+    // Each block places its key on its own disjoint set of wires.
+    const evaluationGroup = x => states.reduce((key,b) => key | b.group(x),0n);
+    return {value,candidates,summary,evaluationGroup};
   }
 
-  // Bound the working polynomial independently of circuit width and depth.
-  const PAIR_TERMS = 4096, PAIR_RANK = Math.log2(PAIR_TERMS);
-
-  // The label's nonpivot bits select a translate of the reference state.
-  // Its pivot bits are a Walsh monomial on that translate's coordinates.
-  // These functions are orthogonal, so a single coefficient norm normalizes
-  // every output, including addresses outside the candidate list.
-  function pairPolynomial(ops,meter) {
-    let shift = 0;
-    const terms = sparseRotationTerms(ops,{rescale:true,maxTerms:PAIR_TERMS,meter,
-      onRescale:bits => { shift += bits; }});
-    let mass = 0;
-    for (const [a,b] of terms.values()) mass += a*a + b*b;
-    const scale = 1/Math.sqrt(mass);
-    for (const z of terms.values()) {
-      z[0] *= scale;
-      z[1] *= scale;
-    }
-    return {terms,retainedLog2:Math.log2(mass)-2*shift};
+  // A coefficient stays factored in the group algebra X^a X^b = X^(a XOR b).
+  // A shift T_z negates each X^a with odd z.a. A rotation is the operator
+  // cos(t/2) + i^(k-1) sin(t/2) X^x T_z. At a Walsh character u this gives
+  // F'(u) = c F(u) + b (-1)^(x.u) F(u XOR z). There is no list of c_a.
+  //
+  // Each row has O(m) characters and there are at most O(m) coupled
+  // rows. Check costs in log space before allocating values. Keep each
+  // product within one 32-bit byte address space of complex doubles.
+  function pairWorkspace(terms) {
+    const bits = Math.ceil(Math.log2(Math.max(1,terms)));
+    const limit = 32-Math.log2(2*Float64Array.BYTES_PER_ELEMENT);
+    const dimensions = Math.min(8+bits,limit);
+    const capacity = Math.min(dimensions+bits+2,limit);
+    // A full projection can reuse the space of a batch of 16 queries.
+    return {dimensions,capacity,shared:Math.min(dimensions+4,capacity)};
   }
 
-  function pairCoefficient(terms,support,coords,t) {
-    let re = 0, im = 0;
-    for (const [label,[a,b]] of terms) {
-      if ((label & ~support) !== t) continue;
-      const sign = signalParity(label & coords) ? -1 : 1;
-      re += sign*a;
-      im += sign*b;
+  // Only earlier monomials can see a shift. Reduce their sign tests in
+  // reverse order. Bits above j can be ignored at factor j and thereafter.
+  function pairDirections(factors,dimensions,signs) {
+    const basis = new Map(), axes = [], columns = [];
+    for (let j=factors.length-1; j>=0; --j) {
+      const z = factors[j].z, test = signs.project(z), mask = bit(j+1)-1n;
+      let row = test & mask;
+      while (row) {
+        const p = lowBit(row);
+        if (!basis.has(p)) {
+          basis.set(p,row);
+          axes.push(z);
+          columns.push(test);
+          break;
+        }
+        row ^= basis.get(p) & mask;
+      }
     }
-    return [re,im];
+    if (axes.length <= dimensions) return axes;
+    // Cover every required self sign, so each factor remains unitary.
+    // Each direction fixes at least half the remaining tests by choosing
+    // the majority at the last opportunity to flip each bit.
+    const last = [];
+    let rest = 0n;
+    for (let i=columns.length-1; i>=0; --i) {
+      last[i] = columns[i] & ~rest;
+      rest |= columns[i];
+    }
+    const cover = [];
+    while (rest) {
+      let shift = 0n, flips = 0n;
+      for (let i=0; i<axes.length; ++i) {
+        const mask = last[i] & rest;
+        if (bitCount(mask & flips)*2 < bitCount(mask)) {
+          flips ^= columns[i];
+          shift ^= axes[i];
+        }
+      }
+      cover.push(shift);
+      rest &= ~flips;
+    }
+    return linearBasis(cover.concat(axes));
+  }
+
+  // Bind a shift to the available arguments. Preserve its self sign first
+  // so the two contributions always form a unitary rotation. Then satisfy
+  // preceding signs by priority, breaking ties in reverse gate order.
+  function pairShift(factors,j,dimensions,priority) {
+    const space = Array.from({length:dimensions},(_,i) => 1 << i);
+    const z = factors[j].z;
+    let code = 0;
+    function constrain(i) {
+      const {sign,x} = factors[i];
+      const pos = space.findIndex(v => parity32(sign & v));
+      if (pos < 0) return;
+      const [v] = space.splice(pos,1);
+      if (parity32(code & sign) !== signalParity(x & z)) code ^= v;
+      for (let p=0; p<space.length; ++p) if (parity32(space[p] & sign)) space[p] ^= v;
+    }
+    constrain(j);
+    if (priority) {
+      for (const i of priority) {
+        if (!space.length) break;
+        if (i < j) constrain(i);
+      }
+    } else {
+      for (let i=j-1; i>=0 && space.length; --i) constrain(i);
+    }
+    return code;
+  }
+
+  // Project the signed shifts onto a common basis. Count differences only
+  // at earlier factors. The current factor's sign is always constrained.
+  function pairProjection(factors,columns,axes,fit) {
+    const rows = [];
+    function reduce(u) {
+      let code = 0;
+      for (const r of rows) if (u & r.p) { u ^= r.v; code ^= r.code; }
+      return {key:u,code};
+    }
+    for (let i=0; i<axes.length; ++i) {
+      const {key,code} = reduce(axes[i]);
+      rows.push({p:lowBit(key),v:key,code:code ^ (1<<i)});
+    }
+    const flips = axes.map(a => columns.project(a));
+    const cost = fit?.cost || bitCount;
+    let changed = 0, distance = 0, error = 0;
+    for (let j=0; j<factors.length; ++j) {
+      const f = factors[j], {key,code} = reduce(f.z);
+      f.sign = 0;
+      for (let i=0; i<axes.length; ++i) if (signalParity(f.x & axes[i])) f.sign |= 1<<i;
+      f.shift = code;
+      if (!key) continue;
+      f.shift = pairShift(factors,j,axes.length,fit?.priority);
+      const mask = bit(j)-1n;
+      let diff = columns.project(f.z);
+      for (let i=0; i<axes.length; ++i) if ((f.shift>>>i)&1) diff ^= flips[i];
+      diff &= mask;
+      if (!diff) continue;
+      // A move toggles one axis, or two of equal self parity.
+      let errors = cost(diff);
+      const pivot = f.sign & -f.sign, t = 31-Math.clz32(pivot);
+      for (let i=0; i<axes.length; ++i) {
+        const bit = 1<<i, pair = f.sign & bit;
+        if (bit === pivot) continue;
+        const delta = (flips[i] ^ (pair ? flips[t] : 0n)) & mask;
+        const count = cost(diff ^ delta);
+        if (count < errors) {
+          diff ^= delta;
+          errors = count;
+          f.shift ^= bit ^ (pair ? pivot : 0);
+        }
+      }
+      changed += bitCount(diff);
+      if (fit) {
+        distance += errors*fit.weights[j];
+        error += 2*Math.min(1,errors)*fit.weights[j];
+      }
+    }
+    return {changed,reduce,pivots:rows.reduce((mask,r) => mask | r.p,0n),distance,error};
+  }
+
+  // Flipping a sign at i changes the rotation by at most 2|sin(theta_i/2)|.
+  // A shift at j exposes that difference only through its sine term. Use
+  // these weights to prioritize strong interactions when the whole set of
+  // residual tests cannot be carried. Neither rotation is removed.
+  function pairWeightedProjection(factors,columns,axes,rowBits) {
+    const weights = factors.map(f => Math.abs((f.weights ??= sincos(f.theta/2))[1]));
+    // A few repeated angles can be scored with bitset intersections.
+    const classes = new Map();
+    for (let i=0; i<weights.length; ++i) {
+      classes.set(weights[i],(classes.get(weights[i]) || 0n) | bit(i));
+      if (classes.size > 8) break;
+    }
+    const priority = Array.from(factors.keys()).sort((a,b) => weights[b]-weights[a] || b-a);
+    function cost(mask) {
+      let sum = 0;
+      if (classes.size > 8) {
+        for (const i of phaseIndices(mask)) sum += weights[i];
+      } else {
+        for (const [weight,group] of classes) sum += weight*bitCount(group & mask);
+      }
+      return sum;
+    }
+    const fit = {cost,weights,priority};
+    const primary = axes.length;
+    let best = pairProjection(factors,columns,axes,fit);
+    let score = best.distance, projected = best.changed;
+    const strong = linearBasis(priority.map(i => factors[i].z).concat(axes));
+    // Try a basis ordered by rotation strength. Each extra Walsh direction
+    // doubles the row count. Keep it only if the weighted mismatch falls
+    // by more than the increase in work.
+    const self = factors.filter(f => signalParity(f.x & f.z));
+    for (let i=0; i<=rowBits && primary+i<=strong.length && score; ++i) {
+      const trial = strong.slice(0,primary+i);
+      if (self.some(f => !trial.some(a => signalParity(a & f.x)))) continue;
+      const copy = factors.map(f => ({...f}));
+      const alt = pairProjection(copy,columns,trial,fit);
+      const next = alt.distance*2**i;
+      if (next < score) {
+        axes.splice(0,axes.length,...trial);
+        for (let j=0; j<copy.length; ++j) factors[j] = copy[j];
+        best = alt;
+        score = next;
+        if (!i) projected = best.changed;
+      } else if (i) break;
+    }
+    return {...best,projected};
+  }
+
+  function pairCoefficientExpression(ops,support,translations,dependent,space,resolve) {
+    const factors = ops.map(({x,z,k,theta}) => {
+      for (const [p,test] of dependent) if (z & p) z ^= test;
+      return {x,z,k,theta};
+    });
+    // Extract the specified translation by a signed Walsh average. R_y
+    // followed by a sign is a Hadamard on that character. The other half
+    // of the normalization and the final sign are applied at the root.
+    for (const p of _bits(translations)) factors.push({x:p,z:p,k:1,theta:Math.PI/2});
+    const domain = support | translations;
+    const columns = phaseColumns(factors,"x");
+    const direct = bitCount(domain) <= space.shared;
+    const directions = direct ? [..._bits(domain)] : pairDirections(factors,space.dimensions,columns);
+    const primary = direct ? directions.length : Math.min(space.dimensions,directions.length);
+    const axes = directions.slice(0,primary), size = 2**primary;
+    // Use all residual directions when their Walsh moments fit. Otherwise
+    // preserve the most influential sign interactions in the projection.
+    const rowBits = space.capacity-primary;
+    const fits = directions.length-primary <= rowBits;
+    let {changed,reduce,pivots,error,projected=changed} = resolve && !fits ?
+      pairWeightedProjection(factors,columns,axes,rowBits) : pairProjection(factors,columns,axes);
+    if (resolve && changed && fits) {
+      axes.push(...directions.slice(primary));
+      ({changed,reduce,pivots} = pairProjection(factors,columns,axes));
+    }
+    const corrections = axes.length-primary;
+    const extra = bitCount(translations);
+    const half = phaseScalar(extra & 1 ? Math.SQRT1_2 : 1,0,-Math.floor(extra/2));
+
+    // For F(p,e), with p in the projection and e in the residual space,
+    // G(p,t) = mean_e (-1)^(t.e) F(p,e). A factor with sign (s,h) and
+    // shift (d,w) reads (-1)^(s.p + (t XOR h).w) G(p XOR d,t XOR h).
+    // Initially only moment zero is live. Compile the moment couplings
+    // once. The factor weights and the output are bound only on demand.
+    const moments = [], live = [0], present = new Set(live);
+    let work = 0n, last, parity;
+    for (const f of factors) {
+      f.h = f.sign >>> primary;
+      f.w = f.shift >>> primary;
+      f.sign &= size-1;
+      f.shift &= size-1;
+      f.grow = !present.has(f.h);
+      if (f.grow) {
+        const end = live.length;
+        for (let i=0; i<end; ++i) {
+          const t = live[i] ^ f.h;
+          live.push(t);
+          present.add(t);
+        }
+      }
+      f.count = live.length;
+      work += BigInt(f.count);
+    }
+    function moment(t) {
+      return moments[t] ??= {real:new Float64Array(size),imag:new Float64Array(size)};
+    }
+    function evaluate(key,meter) {
+      if (key === last) { meter?.advance(work); return; }
+      last = undefined;
+      if (!parity) {
+        parity = new Int8Array(size);
+        parity[0] = 1;
+        for (let p=1; p<size; ++p) parity[p] = -parity[p & (p-1)];
+      }
+      const seed = moment(0);
+      seed.real.fill(1);
+      seed.imag.fill(0);
+      for (const f of factors) {
+        const {x,k,theta,sign,shift,h,w,grow,count} = f;
+        const [a,s] = f.weights ??= sincos(theta/2);
+        const phase = (k-1+2*signalParity(key & x)) & 3;
+        const top = h ? size : 1 << (31-Math.clz32(shift));
+        const end = grow ? count/2 : count;
+        for (let l=0; l<end; ++l) {
+          const t = live[l], other = t ^ h;
+          if (!grow && t > other) continue;
+          const {real,imag} = moments[t];
+          const b = ((phase >> 1) ^ parity32(other & w)) ? -s : s;
+          if (!h && !shift) {
+            for (let p=0; p<size; ++p) {
+              const y = b*parity[p & sign], r = real[p], i = imag[p];
+              real[p] = a*r - y*i;
+              imag[p] = a*i + y*r;
+            }
+            continue;
+          }
+          const {real:R,imag:I} = moment(other);
+          if (grow) {
+            // The other moment is identically zero before this rotation.
+            // Overwrite it even when reusing a previous query's workspace.
+            if (phase & 1) {
+              for (let p=0; p<size; ++p) {
+                const q = p ^ shift, y = b*parity[p & sign], r = real[p], i = imag[p];
+                R[q] = -y*i;
+                I[q] = y*r;
+                real[p] = a*r;
+                imag[p] = a*i;
+              }
+            } else {
+              for (let p=0; p<size; ++p) {
+                const q = p ^ shift, y = -b*parity[p & sign], r = real[p], i = imag[p];
+                R[q] = y*r;
+                I[q] = y*i;
+                real[p] = a*r;
+                imag[p] = a*i;
+              }
+            }
+          } else if (phase & 1) {
+            for (let lo=0; lo<size; lo+=2*top) for (let p=lo; p<lo+top; ++p) {
+              const q = p ^ shift, y = b*parity[p & sign];
+              const r = real[p], i = imag[p], u = R[q], v = I[q];
+              real[p] = a*r - y*v;
+              imag[p] = a*i + y*u;
+              R[q] = a*u - y*i;
+              I[q] = a*v + y*r;
+            }
+          } else {
+            for (let lo=0; lo<size; lo+=2*top) for (let p=lo; p<lo+top; ++p) {
+              const q = p ^ shift, y = b*parity[p & sign];
+              const r = real[p], i = imag[p], u = R[q], v = I[q];
+              real[p] = a*r + y*u;
+              imag[p] = a*i + y*v;
+              R[q] = a*u - y*r;
+              I[q] = a*v - y*i;
+            }
+          }
+        }
+        meter?.advance(BigInt(count));
+      }
+      last = key;
+    }
+    function value(u,meter) {
+      const {key,code} = reduce(u);
+      evaluate(key,meter);
+      const scale = signalParity(u & translations) ? phaseNeg(half) : half;
+      const j = code & (size-1), e = code >>> primary;
+      // Invert only the requested character. Compensate cancellation
+      // between moments without discarding small terms.
+      let re = 0, im = 0, cr = 0, ci = 0;
+      for (const t of live) {
+        const z = parity32(e & t) ? -1 : 1, m = moments[t];
+        const r = z*m.real[j] - cr, i = z*m.imag[j] - ci;
+        const a = re+r, b = im+i;
+        cr = (a-re)-r;
+        ci = (b-im)-i;
+        re = a;
+        im = b;
+      }
+      return phaseMul(scale,phaseScalar(re,im));
+    }
+    function candidates(k,word) {
+      // Some products have fewer shift directions than requested results.
+      // Each class has positive mass, so at most k classes are needed.
+      const free = domain & ~pivots, heap = [];
+      let key = 0n;
+      do {
+        evaluate(key);
+        const {real,imag} = moments[0];
+        for (let i=0; i<size; ++i) {
+          const p = real[i]*real[i] + imag[i]*imag[i];
+          if (!p || (heap.length === k && p < heap[0][0])) continue;
+          let u = key;
+          for (let j=i; j; j &= j-1) u ^= axes[31-Math.clz32(j & -j)];
+          for (const [q,test] of dependent) if (signalParity(u & test)) u |= q;
+          heapPush(heap,[p,-word(u)]);
+          if (heap.length > k) heapPop(heap);
+        }
+        key = (key-free) & free;
+      } while (heap.length < k && key);
+      return heap.map(([p,neg]) => [Math.log2(p)/2,-neg]).sort(rowOrder);
+    }
+    return {work,value,changed,corrections,projected,error,candidates,complete:axes.length === bitCount(domain),
+      group:u => reduce(u).key};
+  }
+
+  const PAIR_SEARCH_BITS = 12;
+
+  // Moving a Pauli rotation back through commuting factors does not
+  // change the product. At its new position only the span of earlier X
+  // labels is reachable, so Z masks agreeing on that span are equivalent.
+  // A combined quarter turn belongs to the Clifford reference. Rebuild it
+  // after a pass that removed rotations, retaining the global phase.
+  function pairMerge(bits,source,start) {
+    let {plan,offset,turns} = source;
+    let ref = signalReference(bits,plan,start), ops = signalRotations(bits,plan,ref);
+    const initial = {ref,ops};
+    for (;;) {
+      const angles = ops.map(op => op.theta);
+      function visible(mask,end) {
+        if (mask) for (let i=0; i<end; ++i) {
+          if (angles[i] && signalParity(mask & ops[i].x)) return true;
+        }
+        return false;
+      }
+      let changed = false;
+      for (let j=0; j<ops.length; ++j) {
+        const f = ops[j];
+        if (!f.x && !visible(f.z,j)) {
+          offset += (f.k & 2 ? 1 : -1)*f.theta/2;
+          angles[j] = 0;
+          changed = true;
+          continue;
+        }
+        for (let i=j-1; i>=0; --i) {
+          if (!angles[i]) continue;
+          const g = ops[i];
+          if (signalParity((f.x & g.z) ^ (f.z & g.x))) break;
+          if (f.x !== g.x || ((f.k ^ g.k) & 1) || visible(f.z ^ g.z,i)) continue;
+          angles[i] += ((f.k ^ g.k) & 2) ? -angles[j] : angles[j];
+          angles[j] = 0;
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return {ref,ops,plan,turns,offset,initial};
+      const next = [];
+      let i = 0;
+      for (const op of plan) {
+        if (op[0] !== "r") { next.push(op); continue; }
+        const theta = angles[i++];
+        if (!theta) continue;
+        const k = Math.round(theta/(Math.PI/2)), rest = theta - k*(Math.PI/2);
+        if (k & 3) next.push(["s",op[1],k & 3]);
+        turns -= 2*k;
+        if (rest) next.push(["r",op[1],rest]);
+      }
+      plan = next;
+      ref = signalReference(bits,plan,start);
+      ops = signalRotations(bits,plan,ref);
+    }
   }
 
   function symbolicPairBlock(wires,gates,start) {
@@ -9230,23 +9621,20 @@ function createWidV7(kernelFactory) {
     // Reuse the gate algebra to express every transformation relative to
     // the block's Clifford basis. A residual gate is a pair of coefficients
     // (identity, Pauli shift), with a sign controlled by earlier shifts.
-    const {plan,turns,offset} = signalGates(gates);
-    const ref = signalReference(bits,plan,localWord(start));
-    const ops = signalRotations(bits,plan,ref);
+    // Keep the original reference for the fast candidate search. Only the
+    // amplitude product uses the simplified rotations in that mode.
+    const {plan,turns,offset,ref,ops,initial} = pairMerge(bits,signalGates(gates),localWord(start));
     const rank = ref.pivots.size, angle = turns + ref.turns;
-    const [c,s] = sincos(offset + (angle & 3)*Math.PI/8);
-    const scale = (rank & 1) ? Math.SQRT1_2 : 1;
-    const base = timesI(phaseScalar(c*scale,s*scale,-Math.floor(rank/2)),angle >> 2);
-    // For a Hermitian Pauli P, (a I - i b P)†(a I - i b P) = (a² + b²) I.
-    // Accumulate this norm analytically, without summing over addresses.
-    let logMass = Math.log2(c*c + s*s);
+    let base;
+    function referenceValue() {
+      const [c,s] = sincos(offset + (angle & 3)*Math.PI/8);
+      const scale = (rank & 1) ? Math.SQRT1_2 : 1;
+      return timesI(phaseScalar(c*scale,s*scale,-Math.floor(rank/2)),angle >> 2);
+    }
     const sites = ops.length ? pairSites(bits.length,plan) : [];
-    const nodes = ops.map(({x,k,theta},i) => {
-      const [a,b] = sincos(theta/2);
-      logMass += Math.log2(a*a + b*b);
-      return {p:bit(i),site:sites[i],neighbors:0n,sign:x & ref.support,target:0n,
-        a:complex(a,0),b:timesI(complex(b,0),k-1)};
-    });
+    const nodes = ops.map(({x,k,theta},i) => ({
+      p:bit(i),site:sites[i],neighbors:0n,sign:x & ref.support,target:0n,k,theta
+    }));
     const columns = phaseColumns(ops,"x");
     for (let i=0; i<nodes.length; ++i) {
       const prev = columns.project(ops[i].z) & (nodes[i].p-1n);
@@ -9256,12 +9644,14 @@ function createWidV7(kernelFactory) {
 
     // Nonpivot output bits constrain the XOR of the selected shifts.
     // Row-reduce once, carrying the address tests as symbolic right sides.
-    const rows = new Map(), checks = [];
+    const rows = new Map(), checks = [], dependent = [];
+    let translations = 0n;
     for (const q of bits) {
       if (ref.support & q) continue;
       let row = columns.columns.get(q) || 0n, target = q;
       for (const [p,r] of rows) if (row & p) { row ^= r.row; target ^= r.target; }
-      if (!row) { checks.push(target); continue; }
+      if (!row) { checks.push(target); dependent.push([q,target]); continue; }
+      translations |= q;
       const p = lowBit(row);
       for (const r of rows.values()) if (r.row & p) { r.row ^= row; r.target ^= target; }
       rows.set(p,{row,target});
@@ -9275,38 +9665,41 @@ function createWidV7(kernelFactory) {
         const other = nodes[j];
         other.sign ^= target;
         other.neighbors ^= p | (rest & ~other.p);
-        if (rest & other.p) other.b = phaseNeg(other.b);
+        if (rest & other.p) other.k ^= 2;
       }
       for (const j of phaseIndices(rest)) nodes[j].neighbors ^= p | (adj & ~nodes[j].p);
       node.target = target;
       node.neighbors = rest;
     }
     const factors = [];
-    let polynomial = false, expansion;
+    const space = pairWorkspace(initial.ops.length + bitCount(translations));
+    const outputBits = bitCount(ref.support | translations);
+    // Prefer a narrow substitution when many addresses share a projection.
+    // If they do not, let the pending signs use that same workspace.
+    const maxRank = outputBits > space.capacity ? space.capacity :
+      outputBits <= space.shared ? Math.max(0,outputBits-4) : space.shared;
+    let coefficient;
+    function operator(resolve=false) {
+      return pairCoefficientExpression(ops,ref.support,translations,dependent,space,resolve);
+    }
     for (const mask of connectedMasks(nodes.map(v => v.p | v.neighbors))) {
-      const factor = pairTransform([...phaseIndices(mask)].map(i => nodes[i]));
-      if (!factor) { polynomial = true; break; }
+      const factor = pairTransform([...phaseIndices(mask)].map(i => nodes[i]),maxRank);
+      if (!factor) { coefficient = operator(true); break; }
       factors.push(factor);
     }
-    // A compact product can be evaluated directly. Wider products are
-    // collected in output coordinates once and reused by every query.
-    const compressed = polynomial && linearBasis(ops.map(op => op.x)).length > PAIR_RANK;
-    const search = polynomial || linearBasis(factors.flatMap(f => f.tests)).length > PAIR_RANK;
+    const search = coefficient ? !!coefficient.corrections || !coefficient.complete :
+      linearBasis(factors.flatMap(f => f.tests)).length > PAIR_SEARCH_BITS;
+    let selector;
     function work() {
-      if (polynomial) return BigInt(ops.length + 1);
+      if (coefficient) return coefficient.work;
       return factors.reduce((sum,factor) => sum + factor.work(),0n);
     }
     function value(x,meter) {
       const {coords,t,k} = ref.shift(localWord(x) ^ ref.word);
       for (const check of checks) if (signalParity(t & check)) return czero;
+      base ??= referenceValue();
       let z = timesI(base,k);
-      if (polynomial) {
-        expansion ??= pairPolynomial(ops,meter);
-        meter?.advance(BigInt(ops.length));
-        const coefficient = phaseScalar(...pairCoefficient(expansion.terms,ref.support,coords,t));
-        meter?.advance(1n);
-        return phaseMul(z,coefficient);
-      }
+      if (coefficient) return phaseMul(z,coefficient.value(coords | (t & translations),meter));
       for (const factor of factors) {
         z = phaseMul(z,factor.value(coords | t,meter));
         if (z === czero) break;
@@ -9314,27 +9707,48 @@ function createWidV7(kernelFactory) {
       return z;
     }
     function candidates(k,estimate) {
-      if ((estimate && ops.length) || search) {
-        const terms = estimate ? sparseRotationTerms(ops,{rescale:true}) :
-          (expansion ??= pairPolynomial(ops)).terms;
-        return estimatedPairCandidates(wires.length,ref,ops,k,terms).map(([p,x]) => [p,externalWord(x)]);
+      if (estimate && initial.ops.length) {
+        return estimatedPairCandidates(wires.length,initial.ref,initial.ops,k)
+          .map(([p,x]) => [p,externalWord(x)]);
+      }
+      if (coefficient || search) {
+        // Rank within the primary projection. Resolving a chosen address
+        // always uses the amplitude product, including its coupled moments.
+        selector ??= coefficient && !coefficient.corrections ? coefficient : operator();
+        return selector.candidates(k,u => {
+          let x = ref.word ^ (u & ~ref.support);
+          for (const p of _bits(u & ref.support)) x ^= ref.pivots.get(p).x;
+          return externalWord(x);
+        });
       }
       const dirs = Array.from(ref.pivots.values(), g => ({u:g.pivot,x:g.x}));
       for (const t of linearBasis(ops.map(op => op.x & ~ref.support))) dirs.push({u:t,x:t});
       return pairCandidates(ref.word,dirs,factors,k).map(([p,x]) => [p,externalWord(x)]);
     }
-    return {value,candidates,logMass,work,compressed,search,
-      get retainedLog2() { return expansion?.retainedLog2; }};
+    function group(x) {
+      if (!coefficient || coefficient.complete) return 0n;
+      const {coords,t} = ref.shift(localWord(x) ^ ref.word);
+      return externalWord(coefficient.group(coords | (t & translations)));
+    }
+    return {value,candidates,work,group,search,changed:coefficient?.changed || 0,
+      corrections:coefficient?.corrections || 0,projected:coefficient?.projected || 0,error:coefficient?.error || 0};
   }
 
   // Search in the block's own coordinates. Nonpivot bits select a translation
   // and pivot bits select signs. The default uses a separate, coarse polynomial.
-  function estimatedPairCandidates(n,ref,ops,k,terms) {
+  function estimatedPairCandidates(n,ref,ops,k) {
+    const terms = sparseRotationTerms(ops,{rescale:true});
     const {support,pivots} = ref;
     const active = ops.reduce((mask,op) => mask | op.x,0n);
     function score(u) {
       const coords = u & support, t = u ^ coords;
-      const [re,im] = pairCoefficient(terms,support,coords,t);
+      let re = 0, im = 0;
+      for (const [label,[a,b]] of terms) {
+        if ((label & ~support) !== t) continue;
+        const sign = signalParity(label & coords) ? -1 : 1;
+        re += sign*a;
+        im += sign*b;
+      }
       return re*re + im*im;
     }
     function extend(st,q,b) {
@@ -9398,35 +9812,78 @@ function createWidV7(kernelFactory) {
     return sites.map(q => ({q,rank:rank.get(q)}));
   }
 
-  // After substitution the quadratic signs are symmetric. Use cut rank
-  // only to price the possible summation orders, never as a table size.
-  function pairOrder(nodes) {
+  // After substitution the quadratic signs are symmetric. Only build a
+  // substitution plan if its pending signs fit the linear workspace.
+  function pairOrder(nodes,maxRank) {
     const mask = nodes.reduce((m,v) => m | v.p,0n);
     const orders = [nodes];
     for (const key of ["rank","q"]) {
       const order = nodes.slice().sort((a,b) => a.site[key]-b.site[key]);
       if (!orders.some(other => other.every((v,i) => v === order[i]))) orders.push(order);
     }
-    // Choose a representation before constructing any monomials.
-    let best, width = PAIR_RANK + 1;
-    for (const order of orders) {
-      let pending = mask, basis = [], peak = 0;
-      for (const v of order) {
-        pending ^= v.p;
-        const next = basis.map(x => x & pending);
-        next.push(v.neighbors & pending);
-        basis = linearBasis(next);
-        peak = Math.max(peak,basis.length);
-        if (peak >= width) break;
+    // Moving v across the cut removes its column and adds its row.
+    // The column costs one dimension exactly when its unit vector is
+    // in the span. The row is free if it reduces to zero modulo that bit.
+    // Choose between nearby variables without evaluating any coefficients.
+    let best, cost = Infinity;
+    function schedule(seed,refine) {
+      const order = seed.slice();
+      let pending = mask, basis = new Map(), work = 0, peak = 0;
+      function reduce(row) {
+        while (row) {
+          const pivot = basis.get(lowBit(row));
+          if (!pivot) break;
+          row ^= pivot;
+        }
+        return row;
       }
-      if (peak < width) { best = order; width = peak; }
+      for (let i=0; i<order.length; ++i) {
+        if (refine) {
+          let pick = i, change = 2;
+          for (let j=i; j<Math.min(i+3*maxRank,order.length); ++j) {
+            const {p,neighbors} = order[j], row = neighbors & pending;
+            const lost = !reduce(p);
+            const added = !!reduce(row) && (lost || !!reduce(row ^ p));
+            const delta = Number(added)-Number(lost);
+            if (delta < change) { change = delta; pick = j; }
+            if (change === -1) break;
+          }
+          if (pick !== i) order.splice(i,0,order.splice(pick,1)[0]);
+        }
+        const v = order[i];
+        pending ^= v.p;
+        const prev = basis;
+        basis = new Map();
+        function add(x) {
+          const row = reduce(x & pending);
+          if (row) basis.set(lowBit(row),row);
+        }
+        for (const row of prev.values()) add(row);
+        add(v.neighbors);
+        // A forward ordering can briefly exceed the workspace and still
+        // give a useful seed for the reverse pass. No values are allocated.
+        if (basis.size > maxRank + 5) return;
+        peak = Math.max(peak,basis.size);
+        work += 2**basis.size;
+      }
+      if (peak <= maxRank && work < cost) { best = order; cost = work; }
+      return order;
+    }
+    for (const order of orders) {
+      schedule(order,false);
+      if (maxRank > 1) {
+        const forward = schedule(order,true);
+        if (forward) schedule(forward.slice().reverse(),true);
+      }
     }
     return best;
   }
 
   // Bind the two address parities only at readout. Target constraints
   // with neighbors contribute the two coefficients of a parity test.
-  function pairWeights({a,b,sign,target,neighbors}) {
+  function pairWeights({theta,k,sign,target,neighbors}) {
+    const [c,s] = sincos(theta/2);
+    const a = complex(c,0), b = timesI(complex(s,0),k-1);
     const weights = [], half = complex(0.5,0);
     for (const z of sign ? [b,phaseNeg(b)] : [b]) {
       if (!target) weights.push([a,z]);
@@ -9443,8 +9900,8 @@ function createWidV7(kernelFactory) {
   // Keep the sum as a product of symbolic pairs. A leaf contributes
   // a+b or a-b to its neighbor. Two vertices with the same external
   // neighbors are seen only through their XOR, so combine their weights.
-  function pairExpression(nodes) {
-    const reads = nodes.map(pairWeights), folds = [];
+  function pairExpression(nodes,maxRank) {
+    const folds = [];
     const live = new Map(nodes.map(({p,site,neighbors},i) => [p,{p,site,neighbors,i}]));
     let mask = nodes.reduce((m,v) => m | v.p,0n);
     function fold(a,b,kind) {
@@ -9470,34 +9927,58 @@ function createWidV7(kernelFactory) {
     } while (live.size < before);
     for (const v of live.values()) v.neighbors &= mask;
 
-    const order = pairOrder([...live.values()]);
+    const order = pairOrder([...live.values()],maxRank);
     if (!order) return null;
 
-    // Compile a straight-line product. A monomial records just the signs
-    // it flips on later variables. Merge equal monomials at every step.
-    const steps = [];
-    let pending = new Map([[0n,0]]), work = 0n;
+    // An independent sign on the remaining variables is one coordinate.
+    // Removing the current variable loses at most one coordinate. Adding
+    // its neighbor test gains at most one. Keep the other labels stable
+    // so each transition can mix pairs of values in place.
+    const steps = [], basis = [];
+    let work = 0n, peak = 1;
     for (const v of order) {
       mask ^= v.p;
-      const flip = v.neighbors & mask, next = new Map();
-      const zero = new Uint16Array(pending.size), one = new Uint16Array(pending.size);
-      const sign = new Int8Array(pending.size);
-      function slot(key) {
-        if (!next.has(key)) next.set(key,next.size);
-        return next.get(key);
+      const rows = [];
+      function reduce(row,code) {
+        for (const r of rows) if (row & r.p) { row ^= r.row; code ^= r.code; }
+        return {row,code};
       }
-      for (const [key,j] of pending) {
-        const rest = key & mask;
-        zero[j] = slot(rest);
-        one[j] = slot(rest ^ flip);
-        sign[j] = key & v.p ? -1 : 1;
+      const size = 2**basis.length;
+      work += BigInt(size);
+      let sign = 0, lost = 0;
+      for (let j=0; j<basis.length; ++j) {
+        if (basis[j] & v.p) sign |= 1<<j;
+        basis[j] &= mask;
+        const {row,code} = reduce(basis[j],1<<j);
+        if (row) rows.push({row,code,p:lowBit(row)});
+        else lost = code;
       }
-      steps.push({i:v.i,zero,one,sign,size:next.size});
-      work += BigInt(pending.size);
-      pending = next;
+      const flip = v.neighbors & mask;
+      const {row,code} = reduce(flip,0);
+      let move = code;
+      const pos = 31-Math.clz32(lost);
+      if (row) {
+        if (lost) basis[pos] ^= flip;
+        else basis.push(flip);
+      } else if (lost) {
+        // Swap the lost coordinate with the highest bit before contraction.
+        const p = 1<<pos, top = size/2;
+        if (move & p) move ^= lost;
+        if (p !== top) {
+          if (move & top) move ^= top | p;
+          sign = (sign & ~p) | ((sign & top) ? p : 0);
+          basis[pos] = basis[basis.length-1];
+        }
+        basis.pop();
+      }
+      const next = 2**basis.length;
+      steps.push({i:v.i,size,sign,lost,move,gain:!!row,next});
+      peak = Math.max(peak,next);
     }
 
+    let real, imag, reads;
     function evaluate(u,meter) {
+      reads ??= nodes.map(pairWeights);
       const weights = reads.map(read => read(u));
       for (const {i,j,kind} of folds) {
         const [a,b] = weights[i], [c,d] = weights[j];
@@ -9508,23 +9989,113 @@ function createWidV7(kernelFactory) {
             phaseAdd(phaseMul(a,d),phaseMul(b,c))];
         }
       }
-      let src = [cone];
-      for (const {i,zero,one,sign,size} of steps) {
-        const [a,b] = weights[i], dst = Array(size).fill(czero);
-        for (let j=0; j<zero.length; ++j) {
-          dst[zero[j]] = phaseAdd(dst[zero[j]],phaseMul(src[j],a));
-          dst[one[j]] = phaseAdd(dst[one[j]],phaseMul(src[j],b),sign[j]);
+      real ??= new Float64Array(peak);
+      imag ??= new Float64Array(peak);
+      real[0] = 1;
+      imag[0] = 0;
+      let exponent = 0, count = 0;
+      for (const {i,size,sign,lost,move,gain,next} of steps) {
+        const [a,b] = weights[i];
+        if (a === czero && b === czero) return czero;
+        const e = Math.max(a === czero ? -Infinity : a.exponent || 0,
+          b === czero ? -Infinity : b.exponent || 0);
+        const ca = a === czero ? 0 : 2**((a.exponent || 0)-e);
+        const cb = b === czero ? 0 : 2**((b.exponent || 0)-e);
+        let ar = ca*a.real, ai = ca*a.imag, br = cb*b.real, bi = cb*b.imag;
+        exponent += e;
+        // Folded weights may span many orders of magnitude. Factor out a
+        // common power of two so no rescaling is needed inside the loops.
+        const mag = Math.max(Math.abs(ar),Math.abs(ai),Math.abs(br),Math.abs(bi));
+        if (!mag) return czero;
+        if (mag < 0.25 || mag > 2) {
+          const exp = Math.floor(Math.log2(mag)), scale = 2**exp;
+          ar /= scale; ai /= scale; br /= scale; bi /= scale;
+          exponent += exp;
         }
-        src = dst;
-        meter?.advance(BigInt(zero.length));
+        if (gain && !lost) {
+          for (let p=0; p<size; ++p) {
+            const x = real[p], y = imag[p], z = parity32(sign & p) ? -1 : 1;
+            real[p+size] = z*(br*x-bi*y);
+            imag[p+size] = z*(bi*x+br*y);
+            real[p] = ar*x-ai*y;
+            imag[p] = ar*y+ai*x;
+          }
+        } else if (gain) {
+          const top = 1 << (31-Math.clz32(lost));
+          // The two old labels agree on all other signs. Use their sum
+          // and signed difference as values of the new coordinate.
+          for (let lo=0; lo<size; lo+=2*top) for (let p=lo; p<lo+top; ++p) {
+            const q = p ^ lost, z = parity32(sign & p) ? -1 : 1;
+            const x = real[p], y = imag[p], r = real[q], s = imag[q];
+            real[p] = ar*(x+r)-ai*(y+s);
+            imag[p] = ai*(x+r)+ar*(y+s);
+            real[q] = z*(br*(x-r)-bi*(y-s));
+            imag[q] = z*(bi*(x-r)+br*(y-s));
+          }
+        } else if (lost) {
+          const high = 1 << (31-Math.clz32(lost)), half = size/2;
+          if (high !== half) {
+            for (let lo=high; lo<half; lo+=2*high) for (let p=lo; p<lo+high; ++p) {
+              const q = p ^ high ^ half, x = real[p], y = imag[p];
+              real[p] = real[q]; imag[p] = imag[q];
+              real[q] = x; imag[q] = y;
+            }
+          }
+          // The lower half holds sums and the upper half differences.
+          // Read the shifted difference while reducing into the lower half.
+          const pair = lost ^ high ^ half;
+          for (let p=0; p<half; ++p) {
+            const q = p ^ pair, z = parity32(sign & p) ? -1 : 1;
+            const x = real[p], y = imag[p], r = real[q], s = imag[q];
+            real[p] = x+r; imag[p] = y+s;
+            real[q] = z*(x-r); imag[q] = z*(y-s);
+          }
+          for (let p=0; p<half; ++p) {
+            const q = p ^ pair ^ move;
+            const x = real[p], y = imag[p], r = real[q], s = imag[q];
+            real[p] = ar*x-ai*y+br*r-bi*s;
+            imag[p] = ai*x+ar*y+bi*r+br*s;
+          }
+        } else if (move) {
+          const top = 1 << (31-Math.clz32(move)), flip = parity32(sign & move) ? -1 : 1;
+          for (let lo=0; lo<size; lo+=2*top) for (let p=lo; p<lo+top; ++p) {
+            const q = p ^ move, z = parity32(sign & p) ? -1 : 1;
+            const x = real[p], y = imag[p], r = real[q], s = imag[q];
+            real[p] = ar*x-ai*y+flip*z*(br*r-bi*s);
+            imag[p] = ai*x+ar*y+flip*z*(bi*r+br*s);
+            real[q] = ar*r-ai*s+z*(br*x-bi*y);
+            imag[q] = ai*r+ar*s+z*(bi*x+br*y);
+          }
+        } else {
+          for (let p=0; p<size; ++p) {
+            const z = parity32(sign & p) ? -1 : 1;
+            const x = real[p], y = imag[p], c = ar+z*br, d = ai+z*bi;
+            real[p] = c*x-d*y;
+            imag[p] = d*x+c*y;
+          }
+        }
+        // Check periodically for drift of the common scale. No values
+        // are dropped, even when the desired result is close to zero.
+        if (++count === 32) {
+          count = 0;
+          let peak = 0;
+          for (let p=0; p<next; ++p) peak = Math.max(peak,Math.abs(real[p]),Math.abs(imag[p]));
+          if (!peak) return czero;
+          if (peak < 2**-256 || peak > 2**256) {
+            const exp = Math.floor(Math.log2(peak)), scale = 2**exp;
+            for (let p=0; p<next; ++p) { real[p] /= scale; imag[p] /= scale; }
+            exponent += exp;
+          }
+        }
+        meter?.advance(BigInt(size));
       }
-      return src[0];
+      return phaseScalar(real[0],imag[0],exponent);
     }
     return {work,evaluate};
   }
 
-  function pairTransform(nodes) {
-    const expression = pairExpression(nodes);
+  function pairTransform(nodes,maxRank) {
+    const expression = pairExpression(nodes,maxRank);
     if (!expression) return null;
     const tests = linearBasis(nodes.flatMap(v => [v.sign,v.target]));
     const inputs = tests.reduce((mask,v) => mask | v,0n);
@@ -9540,7 +10111,7 @@ function createWidV7(kernelFactory) {
     return {tests,value,work:() => expression.work};
   }
 
-  // The caller has at most PAIR_RANK independent tests across all stages.
+  // The caller has at most PAIR_SEARCH_BITS independent tests across all stages.
   // Once a parity has no further uses the best k prefixes suffice.
   function pairCandidates(origin,dirs,factors,k) {
     const tests = factors.flatMap(f => f.tests);
@@ -11885,7 +12456,7 @@ function createWidV7(kernelFactory) {
       throw new RangeError("Expected a nonnegative integer cutwidthBits");
     }
     const circuit = oracleInput(input, start, maxBits);
-    const {n} = circuit, {summary, value, candidates} = oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits);
+    const {n} = circuit, {summary, value, candidates, evaluationGroup} = oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits);
     const cache = new Map();
     function at(address,progress) {
       const key = Number.isSafeInteger(address) ? BigInt(address) : address;
@@ -11904,7 +12475,7 @@ function createWidV7(kernelFactory) {
         if (summary.method === "basis") return `A(${x}) = ${text}`;
         if (summary.normWarning) return `A(${x}) ≈ ${text}\nNorm warning: total probability before rescaling was 2^(${summary.logMass}).`;
         if (summary.phase?.backend === "pair-symbolic") {
-          return `A(${x}) ≈ ${text}\nBosonic Pair estimate from a compressed symbolic polynomial. Phase and magnitude may be inaccurate.`;
+          return `A(${x}) ≈ ${text}\nBosonic Pair estimate with approximate sign interactions. Phase and magnitude may be inaccurate.`;
         }
         return `A(${x}) ≈ ${text}` + (summary.phase?.backend === "quartic" ? "\nSpinor projection estimate." : summary.estimated ?
           `\nEstimate with ${summary.omitted} of ${summary.rotations} residual rotations omitted.` : "");
@@ -11921,6 +12492,7 @@ function createWidV7(kernelFactory) {
     read.oneShot = read;
     read.score = x => probability(read(x));
     read.summary = summary;
+    if (evaluationGroup) read.evaluationGroup = x => evaluationGroup(checkedAddress(n,x));
     read.candidates = (k = 16) => {
       if (!Number.isSafeInteger(k) || k < 0) throw new RangeError("Expected a nonnegative candidate count");
       // Ranking a frame already evaluates its candidate words. Bind the
@@ -15022,8 +15594,9 @@ h q[23];
     if (!row) return "Pending";
     const {method, estimated, omitted, rotations, weighted, joint, baked, phase} = row.summary;
     if (method === "basis") return "Deterministic basis state";
-    if (phase?.backend === "pair-exact") return "Bosonic Pair · exact blocks";
-    if (phase?.backend === "pair-symbolic") return "Bosonic Pair · compressed symbolic estimate";
+    if (phase?.backend === "pair-exact") return phase.correctionDirections ?
+      "Bosonic Pair · corrected projection" : "Bosonic Pair · exact blocks";
+    if (phase?.backend === "pair-symbolic") return "Bosonic Pair · symbolic estimate";
     if (phase?.backend === "quartic") return "Spinor projection estimate";
     if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
     if (method === "grover") return "Verified Grover circuit";
@@ -15043,9 +15616,8 @@ h q[23];
     }
     if (summary.phase?.backend === "quartic") return "Spinor projection estimate · Normalized probabilities. Phase and probability may be inaccurate.";
     if (summary.phase?.backend === "pair-symbolic") {
-      const log = summary.phase.retainedLog2;
-      const weight = log == null ? "" : ` Squared norm before normalization was 2^(${log.toFixed(2)}).`;
-      return `Bosonic Pair estimate · Compressed symbolic polynomial.${weight} Phase and magnitude may be far off.`;
+      const count = summary.phase.approximatedSigns;
+      return `Bosonic Pair estimate · ${count.toLocaleString()} approximate sign interactions. Phase and magnitude may be far off.`;
     }
     const method = summary.phase?.tableFree ? "phase polynomial" : `${summary.active} active bits`;
     return `Estimate · ${method} · ${summary.omitted} of ${summary.rotations} residual rotations omitted. Phase and probability may be inaccurate.`;
@@ -15360,6 +15932,7 @@ h q[23];
       $("ampHeading").textContent = data.summary.estimated ? "Est. amplitude" : "Amplitude";
       $("probabilityHeading").textContent = data.summary.estimated ? "Est. probability" : "Probability";
       $("scoreText").textContent = data.summary.estimated || data.summary.normWarning ? estimateNotice(data.summary) :
+        data.summary.phase?.correctionDirections ? "Bosonic Pair restored all projected signs. The search estimates which addresses to show." :
         data.summary.candidateSource ? "Bosonic Pair estimates which addresses to show. It computes each amplitude and probability with exact blocks." :
         "Reading amplitudes…";
       message(`Reading ${candidates.length} amplitudes…`, "busy", duration(data.elapsed));
@@ -15462,6 +16035,7 @@ h q[23];
     const {method} = summary;
     $("equationInfo").textContent = summary.estimated || summary.normWarning ? estimateNotice(summary) :
       summary.method === "basis" ? "Deterministic basis state · No hidden signs" :
+      summary.phase?.correctionDirections ? "Bosonic Pair · corrected projection · all sign interactions restored" :
       summary.phase?.backend === "pair-exact" ? "Bosonic Pair · exact block evolution" :
       method === "amplification" ?
       `Verified amplitude amplification · target ${summary.marked} · ${summary.iterations} iteration(s) · ${summary.ancillas} restored workspace qubits` :
@@ -15611,7 +16185,7 @@ h q[23];
       percent.textContent = "…";
     } else {
       bar.value = fraction;
-      percent.textContent = Math.floor(100*fraction) + "%";
+      percent.textContent = fraction > 0 && fraction < 0.01 ? "<1%" : Math.floor(100*fraction) + "%";
     }
   }
   function updateOracle(session, progressOnly = false) {
