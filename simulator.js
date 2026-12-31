@@ -35,7 +35,17 @@ function archSimulator(post) {
 
   function evaluate(address, index, total, describe = true) {
     const direct = index === undefined;
-    const entry = reader.at(address), z = entry.oneShot();
+    // The reader is synchronous, but the UI can paint messages from this
+    // worker while an individual address is still being evaluated.
+    let last = -Infinity;
+    function progress(fraction) {
+      const elapsed = time();
+      if (fraction === 1 || elapsed - last < 50) return;
+      last = elapsed;
+      post({type:"progress", address, index, total, fraction, elapsed});
+    }
+    progress(null);
+    const entry = reader.at(address,progress), z = entry.oneShot();
     const row = [engine.probability(z), address, z];
     post({type:direct ? "address" : "row", address, index, total, ...formatted([row]), elapsed:time()});
     if (describe) post({type:"equation", address, summary:entry.summary, text:entry.toString(), direct});

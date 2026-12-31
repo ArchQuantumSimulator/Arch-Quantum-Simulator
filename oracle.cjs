@@ -8,7 +8,9 @@ function query(reader, targets, json) {
   const {method, estimated, active, required, maxBits, rank, independent, weighted, rotations, omitted, errorBound, phase} = reader.summary;
   const path = {kind:estimated ? "estimate" : "direct", method, active, required, maxBits, rank, independent,
     weighted, rotations, omitted, errorBound, phase};
-  const label = method === "basis" ? "Deterministic basis state" : phase?.backend === "pair-exact" ? "Bosonic Pair (exact blocks)" : phase?.backend === "quartic" ? "Spinor projection estimate" : phase?.backend === "pair" ? "Bosonic Pair estimate" : estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
+  const label = method === "basis" ? "Deterministic basis state" : phase?.backend === "pair-exact" ? "Bosonic Pair (exact blocks)" :
+    phase?.backend === "pair-symbolic" ? "Bosonic Pair (compressed symbolic estimate)" :
+    phase?.backend === "quartic" ? "Spinor projection estimate" : phase?.backend === "pair" ? "Bosonic Pair estimate" : estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
     method === "signal" ? (phase ? (phase.mode === "pfaffian" ? "Spinor Pfaffian" : phase.mode === "polynomial" ? "Polynomial" : "Full sum") : "Direct") :
     method === "grover" ? "Verified Grover" : "Verified amplification";
   if (!json) {
@@ -62,7 +64,8 @@ async function main() {
       "  --bit-agnostic   Phase (full sum) retains every rotation and can take exponential time\n" +
       "  --candidate-mode prefix|marginal|analytic polynomial top-16 readout (default: prefix)\n" +
       "  --max-bits N     Request the direct coefficient tables explicitly (any nonnegative integer)\n" +
-      "  --require-full   Disallow estimates\n" +
+      "  --max-bits pair  Bosonic Pair symbolic blocks (compressed amplitudes are estimates)\n" +
+      "  --require-full   For Bosonic Pair, use a wider candidate search. Otherwise disallow estimates\n" +
       "Optional readout modes are --readout, --block or --decode readout.json");
     if (!values.help) process.exitCode = 1;
     return;
@@ -82,7 +85,8 @@ async function main() {
     throw Error("Choose at most one of --pfaffian, --auto, --bit-agnostic or --max-bits.");
   }
   const pfaffian = !!values.pfaffian;
-  const maxBits = pfaffian ? "pfaffian" : explicitAuto ? "auto" : hasMaxBits ? Number(values["max-bits"]) : isEquationMode ? "auto" : "pfaffian";
+  const maxBits = pfaffian ? "pfaffian" : explicitAuto ? "auto" : values["max-bits"] === "pair" ? "pair" :
+    hasMaxBits ? Number(values["max-bits"]) : isEquationMode ? "auto" : "pfaffian";
   const cutwidthBits = values["cutwidth-bits"] !== undefined ? Number(values["cutwidth-bits"]) :
     (values.pfaffian && hasMaxBits ? Number(values["max-bits"]) : 26);
   const candidateMode = values["candidate-mode"];

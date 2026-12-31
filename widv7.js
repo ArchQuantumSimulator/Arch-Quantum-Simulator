@@ -4168,12 +4168,12 @@ function createWidV7(kernelFactory) {
   // factor's local coordinates (summing out internal rotation branch signs u_j
   // at each gate and keeping the top-M Walsh monomials), then decode top-k
   // addresses via exact Parseval subcube marginalization sum_beta |C_beta|^2!
-  function wideWalshMarginalSeeds(subOps, r, duals, uToCoords, uToTrans, support, cap) {
-    if (!subOps || !subOps.length) return [0n];
-    // Evolve sparse coherent label map L -> [re, im] with bounded Walsh size M_walsh = 256:
-    const M_WALSH = 256;
+  function sparseRotationTerms(subOps, {rescale = false, maxTerms = 256, meter, onRescale} = {}) {
+    // Merge coincident Walsh monomials coherently before compression.
     let state = new Map([[0n, [1, 0]]]);
+    let step = 0n;
     for (const {x, z, k, theta} of subOps) {
+      meter?.tick(step++);
       const [c, sine] = sincos(theta / 2);
       if (!x) {
         const s = (k & 2) ? -sine : sine;
@@ -4201,15 +4201,26 @@ function createWidV7(kernelFactory) {
         else if (km1 === 2) add(L ^ x, -sa, -sb);
         else add(L ^ x, sb, -sa);
       }
-      if (next.size > M_WALSH) {
+      if (next.size > maxTerms) {
         const arr = [...next.entries()].sort((a, b) => (b[1][0]**2 + b[1][1]**2) - (a[1][0]**2 + a[1][1]**2));
-        arr.length = M_WALSH;
+        arr.length = maxTerms;
+        // Keep relative weights representable over long products.
+        if (rescale && Math.hypot(...arr[0][1]) < 2**-256) {
+          for (const [,v] of arr) { v[0] *= 2**256; v[1] *= 2**256; }
+          onRescale?.(256);
+        }
         state = new Map(arr);
       } else {
         state = next;
       }
     }
 
+    return state;
+  }
+
+  function wideWalshMarginalSeeds(subOps, r, duals, uToCoords, uToTrans, support, cap) {
+    if (!subOps || !subOps.length) return [0n];
+    const state = sparseRotationTerms(subOps);
     // Project `state` onto the factor's r coordinates:
     // Each duals[j] induces a coordinate delta (cj = uToCoords(duals[j]), tj = uToTrans(duals[j])).
     // For translation sector t = L & ~support, solve which tCode matches t, and map L & support to Walsh mask alpha in {0,1}^r!
@@ -5456,7 +5467,7 @@ function createWidV7(kernelFactory) {
       return true;
     }
     let outRe = 0, outIm = 0, outExp = 0;
-    function run(nd, ch) {
+    function run(nd, ch, meter) {
       let pr = 1, pi = 0, pe = 0;
       const stepsList = nd.steps, len = stepsList.length;
       for (let k = 0; k < len; ++k) {
@@ -5492,6 +5503,7 @@ function createWidV7(kernelFactory) {
           im1[oi] = (ar * dim + aim * dr) + (br * cim + bim * cr);
         }
       }
+      if (meter) meter.advance(BigInt(len));
       if (nd.stream) {
         ensureStreamBuffers();
         let curR = stReA, curI = stImA, nxtR = stReB, nxtI = stImB;
@@ -5507,9 +5519,11 @@ function createWidV7(kernelFactory) {
           const af = signFlip(aSign, ch);
           const vr = af * re1[aIdx], vi = af * im1[aIdx];
           const cSize = 2 ** r;
+          if (meter) meter.tick(0n);
           if (r <= 30) {
             let restCode = 0, gray = 0;
             for (let step = 0; step < cSize; ++step) {
+              if (meter && step && !(step & 16383)) meter.tick(BigInt(step));
               if (step) {
                 const bitIdx = 31 - Math.clz32(step & -step);
                 gray ^= (1 << bitIdx);
@@ -5532,6 +5546,7 @@ function createWidV7(kernelFactory) {
             let restCode = 0n, gray = 0n;
             const flipBig = BigInt(flipCode);
             for (let step = 0n; step < BigInt(cSize); ++step) {
+              if (meter && step && !(step & 16383n)) meter.tick(step);
               if (step) {
                 const lb = step & -step;
                 const bitIdx = bitLength(lb) - 1;
@@ -5554,6 +5569,7 @@ function createWidV7(kernelFactory) {
               }
             }
           }
+          if (meter) meter.advance(BigInt(cSize));
           const tmpR = curR, tmpI = curI;
           curR = nxtR; curI = nxtI; nxtR = tmpR; nxtI = tmpI;
           if ((si & 31) === 31 || si + 1 === steps.length) {
@@ -5581,7 +5597,7 @@ function createWidV7(kernelFactory) {
         }
       } else if (nd.parts) {
         for (let i = 0; i < nd.parts.length; ++i) {
-          run(nd.parts[i], ch);
+          run(nd.parts[i], ch, meter);
           if (!outRe && !outIm) return;
           const nr = pr * outRe - pi * outIm, ni = pr * outIm + pi * outRe;
           pr = nr; pi = ni; pe += outExp;
@@ -5596,9 +5612,10 @@ function createWidV7(kernelFactory) {
         const ar = re0[pi0], aim = im0[pi0];
         const pf = signFlip(nd.pivSign, ch);
         const br = pf * re1[pi0], bim = pf * im1[pi0];
-        run(nd.next, ch);
+        if (meter) meter.advance(1n);
+        run(nd.next, ch, meter);
         const r0 = ar * outRe - aim * outIm, i0 = ar * outIm + aim * outRe, e0 = outExp;
-        run(nd.next, ch | nd.pivBit);
+        run(nd.next, ch | nd.pivBit, meter);
         const r1 = br * outRe - bim * outIm, i1 = br * outIm + bim * outRe, e1 = outExp;
         let sr, si, se;
         if (!r0 && !i0) { sr = r1; si = i1; se = e1; }
@@ -5622,11 +5639,11 @@ function createWidV7(kernelFactory) {
     const zeroChoice = widePivots ? 0n : 0;
     return {
       re0, im0, re1, im1, maxStreamRank, ensureStreamBuffers,
-      eval() { run(cRoot, zeroChoice); return phaseScalar(outRe, outIm, outExp); },
+      eval(meter) { run(cRoot, zeroChoice, meter); return phaseScalar(outRe, outIm, outExp); },
     };
   }
 
-  function sumPhaseGraph(plan, pairs, unit) {
+  function sumPhaseGraph(plan, pairs, unit, meter) {
     function read({index, sign}, choices) {
       const pair = pairs[index];
       return sign && signalParity(sign & choices) ? [pair[0], phaseNeg(pair[1])] : pair;
@@ -5649,6 +5666,7 @@ function createWidV7(kernelFactory) {
             phaseAdd(phaseMul(a,d),phaseMul(b,c))];
         }
       }
+      if (meter) meter.advance(BigInt(node.steps.length));
       if (node.stream) {
         let states = new Map([[0n,unit]]);
         for (const {p,flip,a} of node.stream) {
@@ -5657,17 +5675,21 @@ function createWidV7(kernelFactory) {
             const prior = next.get(mask);
             next.set(mask, prior ? phaseAdd(prior,z) : z);
           }
+          let processed = 0;
           for (const [mask,z] of states) {
+            if (meter && !(processed++ & 16383)) meter.tick(BigInt(processed-1));
             const rest = mask & ~p;
             add(rest, phaseMul(u,z));
             add(rest ^ flip, phaseMul(mask & p ? phaseNeg(v) : v,z));
           }
+          if (meter) meter.advance(BigInt(states.size));
           states = next;
         }
         product = phaseMul(product,states.get(0n));
       } else if (node.parts) {
         for (const part of node.parts) product = phaseMul(product, run(part,choices));
       } else if (node.pivot) {
+        if (meter) meter.advance(1n);
         const [a,b] = read(node.pivot, choices);
         const zero = phaseMul(a, run(node.next,choices));
         const one = phaseMul(b, run(node.next,choices | node.bit));
@@ -5807,7 +5829,7 @@ function createWidV7(kernelFactory) {
     function ensureBuffers() {
       if (fastMain) fastMain.ensureStreamBuffers();
     }
-    function value(coords, t) {
+    function value(coords, t, workspace, progress) {
       for (const test of checks) if (signalParity(test & t)) return symbolic ? phaseResult(NIL,0) : czero;
       if (useFast && fastMain) {
         try {
@@ -5839,7 +5861,7 @@ function createWidV7(kernelFactory) {
             }
           }
           for (const i of phaseIndices(signs & live)) { re1[i] = -re1[i]; im1[i] = -im1[i]; }
-          return phaseValue(phaseMul(factor, fastMain.eval()));
+          return phaseValue(phaseMul(factor, fastMain.eval(amplitudeMeter(plan.work,progress))));
         } catch (err) {
           if (!(err instanceof RangeError)) throw err;
           useFast = false;
@@ -5870,7 +5892,7 @@ function createWidV7(kernelFactory) {
         }
       }
       for (const i of phaseIndices(signs & live)) pairs[i][1] = phaseNeg(pairs[i][1]);
-      const result = phaseMul(factor, sumPhaseGraph(plan, pairs, unit));
+      const result = phaseMul(factor, sumPhaseGraph(plan, pairs, unit, amplitudeMeter(plan.work,progress)));
       if (!symbolic) return phaseValue(result);
       return reducedPhase(result, power, correction);
     }
@@ -6311,7 +6333,7 @@ function createWidV7(kernelFactory) {
     // only by the retiring test. The cosine arm takes a+b, the sine arm
     // takes a-b and flips the new parities. Visit XOR pairs together so
     // the entire update fits in one array. No division by A(x) is needed.
-    function value(coords, t, data) {
+    function value(coords, t, data, progress) {
       if (translations && full.locate(t & translations, true) < 0) return complex(0,0);
       if (canWasm && data && width <= 27) {
         const wasm = getSpinorWasm(wasmMinBytes);
@@ -6337,6 +6359,7 @@ function createWidV7(kernelFactory) {
       if (!data || useBigSlots && width > 30) {
         let states = new Map([[0n, [1, 0]]]);
         for (let sj = 0; sj < steps.length; ++sj) {
+          progress?.(sj/steps.length);
           const st = steps[sj], {op, c, s} = st;
           const testB = BigInt(st.test), jumpB = BigInt(st.jump);
           const createB = st.createSlot ?? BigInt(st.create / 2);
@@ -6389,7 +6412,9 @@ function createWidV7(kernelFactory) {
       }
       data[0] = 1;
       data[1] = 0;
+      let completed = 0;
       for (const {op, c, s, test, jump, free, change, create, consume} of steps) {
+        progress?.(completed++/steps.length);
         const k = (op.k - 1 + 2*signalParity(op.x & coords)) & 3;
         const sine = k & 2 ? -s : s, re = k & 1 ? 0 : sine, im = k & 1 ? sine : 0;
         let i = 0;
@@ -6710,7 +6735,7 @@ function createWidV7(kernelFactory) {
       Object.assign(table, (algebraic ? exactSignals : floatingSignals)(2 ** dirs.length, ops, freq));
       delete table.ops;
     }
-    function value(address) {
+    function value(address,progress) {
       const {t,k,coords} = ref.shift(address ^ ref.word);
       if (t & ~available) return phaseResult(NIL, 0);
       let angle = offset, phase = turns + ref.turns + 4*k + signs.turns(address);
@@ -6731,7 +6756,11 @@ function createWidV7(kernelFactory) {
         values.push(amplitude(index, phase, angle, freq + (values.length ? 0 : power)));
         phase = angle = 0;
       }
-      for (const frame of frames) values.push(frame.value(coords, t, workspace));
+      for (let i=0; i<frames.length; ++i) {
+        const report = progress && (fraction => progress((i+fraction)/frames.length));
+        values.push(frames[i].value(coords,t,workspace,report));
+        if (i+1 < frames.length) report?.(1);
+      }
       return signalProduct(values);
     }
     function candidates(k, lookup = value) {
@@ -7458,10 +7487,110 @@ function createWidV7(kernelFactory) {
     return out;
   }
 
+  // Prefix search and peak refinement share no state with either reader.
+  // Each block supplies its own marginal weights and scores for trial words.
+  function marginalBeam(n, k, initial, extend) {
+    const width = Math.max(k,16);
+    let beam = [initial];
+    for (let q=0; q<n; ++q) {
+      const next = [];
+      for (const st of beam) {
+        for (let b=0; b<=1; ++b) {
+          const child = extend(st,q,b);
+          if (child) next.push({...child,word:b ? st.word | bit(q) : st.word});
+        }
+      }
+      if (!next.length) break;
+      next.sort((a,b) => (b.logM - a.logM) || compare(a.word,b.word));
+      if (next.length > width) next.length = width;
+      beam = next;
+    }
+    return beam.map(st => st.word);
+  }
+
+  function smallCandidatePeaks(n, k, score) {
+    const all = [];
+    let maxP = 0;
+    for (let x = 0n; x < bit(n); ++x) {
+      const p = score(x);
+      const pn = Number(p);
+      if (pn > maxP) maxP = pn;
+      if (pn > 0) all.push([p, x, pn]);
+    }
+    const filtered = maxP > 0 ? all.filter(row => row[2] > 1e-28 * maxP) : all;
+    filtered.sort(rowOrder);
+    return filtered.slice(0,k);
+  }
+
+  function excitationPairs(n, activeSiteMask, at, weight) {
+    const activeSites = [];
+    for (let i = 0; i < n; ++i) if ((activeSiteMask >> BigInt(i)) & 1n) activeSites.push(i);
+    const pairMasks = [];
+    if (activeSites.length <= 28) {
+      const scoredPairs = [];
+      for (let ia = 0; ia < activeSites.length; ++ia) {
+        const i = activeSites[ia], li = at ? at[i] : i;
+        for (let ib = ia + 1; ib < activeSites.length; ++ib) {
+          const j = activeSites[ib], lj = at ? at[j] : j;
+          const w = weight(i,j);
+          scoredPairs.push([w, bit(li) ^ bit(lj)]);
+        }
+      }
+      scoredPairs.sort((a, b) => b[0] - a[0]);
+      for (let idx = 0; idx < scoredPairs.length; ++idx) pairMasks.push(scoredPairs[idx][1]);
+    } else {
+      const maxSpan = n > 40 ? Math.min(n, 12) : n;
+      for (let ia = 0; ia < activeSites.length; ++ia) {
+        const i = activeSites[ia], li = at ? at[i] : i;
+        for (let d = 1; d < maxSpan; ++d) {
+          const j = (i + d) % n;
+          if (!((activeSiteMask >> BigInt(j)) & 1n)) continue;
+          if (j <= i && maxSpan === n) continue;
+          const lj = at ? at[j] : j;
+          pairMasks.push(bit(li) ^ bit(lj));
+        }
+      }
+    }
+    return pairMasks;
+  }
+
+  function refineCandidatePeaks(n, k, seeds, moves, score) {
+    const evalMap = new Map();
+    function scoreOut(word) {
+      if (!evalMap.has(word)) evalMap.set(word,score(word));
+      return evalMap.get(word);
+    }
+    for (const word of seeds) scoreOut(word);
+    const maxEvals = n > 48 ? 320 : 800;
+    const topSeeds = [...evalMap.entries()].sort((a, b) => compareProb(b[1], a[1]) || compare(a[0], b[0])).slice(0, 6);
+    for (let [cur, curP] of topSeeds) {
+      let imp = true, passes = 0;
+      while (imp && passes < 5 && evalMap.size < maxEvals) {
+        imp = false; ++passes;
+        let bestW = cur, bestP = curP;
+        for (let pi = 0; pi < moves.length && evalMap.size < maxEvals; ++pi) {
+          const cand = cur ^ moves[pi];
+          const p = scoreOut(cand);
+          if (compareProb(p, bestP) > 0) { bestP = p; bestW = cand; imp = true; }
+        }
+        cur = bestW; curP = bestP;
+      }
+    }
+    const topWave = [...evalMap.entries()].sort((a, b) => compareProb(b[1], a[1]) || compare(a[0], b[0])).slice(0, 8);
+    for (const [pk] of topWave) {
+      const lim = Math.min(moves.length, n);
+      for (let pi = 0; pi < lim && evalMap.size < maxEvals + 224; ++pi) scoreOut(pk ^ moves[pi]);
+    }
+    const ranked = [];
+    for (const [wOut, p] of evalMap) if (Number(p) > 0) ranked.push([p, wOut]);
+    ranked.sort(rowOrder);
+    return ranked.slice(0,k);
+  }
+
   // Move terminal basis permutations and phases to readout. A gate may
   // cross later gates on disjoint wires. Store the forward phase and both
   // directions of the permutation so candidates and queries stay consistent.
-  function pairProgram({n, gates, start}) {
+  function pairProgram({n, gates, start}, estimateCandidates) {
     const mixed = new Uint8Array(n), suffix = [], core = [];
     const ops = [..._decompose(gates)].filter(([op]) => op !== "id" && op !== "barrier");
     let permutes = false;
@@ -7510,17 +7639,18 @@ function createWidV7(kernelFactory) {
       }
       return scored(phaseValue(phaseMul(z,complex(...phase))));
     }
-    const program = exactPairBlocks(n,core,start,finish);
-    const summary = Object.freeze({...program.summary,rotations:ops.length});
+    const program = symbolicPairBlocks(n,core,start,finish,estimateCandidates);
+    const summary = Object.freeze({...program.summary,rotations:ops.length,
+      ...(estimateCandidates ? {candidateSource:"spinor-search"} : {})});
     if (!permutes) return {...program,summary};
     return {
       summary,
-      value(x) {
+      value(x,progress) {
         for (let j=suffix.length-1; j>=0; --j) {
           const gate = suffix[j];
           x ^= gate.inverse[index(x,gate)];
         }
-        return program.value(x);
+        return program.value(x,progress);
       },
       candidates(k) {
         return program.candidates(k).map(external);
@@ -7537,9 +7667,29 @@ function createWidV7(kernelFactory) {
     return {totalProbability,logMass,normWarning};
   }
 
+  // Work counts can exceed the range of Number. Report at most one
+  // thousand intermediate fractions, reserving 100% for the finished row.
+  function amplitudeMeter(total,report) {
+    if (!report || !total) return;
+    let next = 0n;
+    return {
+      done:0n,
+      tick(offset) {
+        const completed = this.done + offset;
+        if (completed < next || completed >= total) return;
+        next = completed + total/1000n + 1n;
+        report(Number(10000n*completed/total)/10000);
+      },
+      advance(amount) {
+        this.done += amount;
+        this.tick(0n);
+      },
+    };
+  }
+
   // Each pair has two physical occupations, 00 and 11. Keep a block's
   // transformations implicit and bind the output only when it is queried.
-  function exactPairBlocks(n, gates, start, finish) {
+  function symbolicPairBlocks(n, gates, start, finish, estimateCandidates) {
     const groups = Array.from({length:n}, (_,i) => [i]);
     for (const [, [a,b]] of gates) {
       if (b === undefined || groups[a] === groups[b]) continue;
@@ -7560,10 +7710,17 @@ function createWidV7(kernelFactory) {
     const states = Array.from(blocks, ([wires,ops]) => symbolicPairBlock(wires,ops,start));
     const norm = pairNorm(states.reduce((sum,block) => sum + block.logMass,0));
     const scale = norm.normWarning ? 2**(-norm.logMass/2) : 1;
-    function value(x) {
+    let totalWork;
+    function value(x,progress) {
+      // Cached symbolic products count as complete when reached.
+      let meter;
+      if (progress) {
+        totalWork ??= states.reduce((sum,block) => sum + block.work(),0n);
+        meter = amplitudeMeter(totalWork,progress);
+      }
       let z = complex(scale,0);
       for (const block of states) {
-        z = phaseMul(z,block.value(x));
+        z = phaseMul(z,block.value(x,meter));
         if (z === czero) break;
       }
       return finish(x,z);
@@ -7571,17 +7728,60 @@ function createWidV7(kernelFactory) {
     function candidates(k) {
       let top = [[0,0n]];
       for (const block of states) {
-        const best = block.candidates(k);
+        const best = block.candidates(k,estimateCandidates);
         top = top.flatMap(([p,x]) => best.map(([q,y]) => [p+q,x|y])).sort(rowOrder).slice(0,k);
       }
       return top.map(([,x]) => x);
     }
     // "work" counts logical block entries, regardless of storage.
-    const phase = Object.freeze({mode:"pair",backend:"pair-exact",blocks:states.length,
-      work:String(entries),symbolic:true,normMethod:"unitarity"});
+    const compressed = states.filter(block => block.compressed);
+    const estimated = compressed.length > 0;
+    const phase = Object.freeze({mode:"pair",blocks:states.length,work:String(entries),symbolic:true,
+      ...(!estimated ? {backend:"pair-exact",normMethod:"unitarity"} :
+        {backend:"pair-symbolic",normMethod:"parseval",maxTerms:PAIR_TERMS}),
+      // The polynomial is built on first use. Its squared norm before
+      // normalization measures compression loss, not circuit fidelity.
+      get retainedLog2() {
+        if (estimated && compressed.every(b => b.retainedLog2 !== undefined)) {
+          return compressed.reduce((sum,b) => sum + b.retainedLog2,0);
+        }
+      }});
     const summary = Object.freeze({method:"signal",phase,rank:n,active:0,required:0,maxBits:null,
-      rotations:gates.length,omitted:0,estimated:false,errorBound:0,...norm});
+      ...(!estimateCandidates && states.some(b => b.search) ? {candidateSource:"pair-search"} : {}),
+      rotations:gates.length,omitted:0,estimated,errorBound:estimated ? null : 0,...norm});
     return {value,candidates,summary};
+  }
+
+  // Bound the working polynomial independently of circuit width and depth.
+  const PAIR_TERMS = 4096, PAIR_RANK = Math.log2(PAIR_TERMS);
+
+  // The label's nonpivot bits select a translate of the reference state.
+  // Its pivot bits are a Walsh monomial on that translate's coordinates.
+  // These functions are orthogonal, so a single coefficient norm normalizes
+  // every output, including addresses outside the candidate list.
+  function pairPolynomial(ops,meter) {
+    let shift = 0;
+    const terms = sparseRotationTerms(ops,{rescale:true,maxTerms:PAIR_TERMS,meter,
+      onRescale:bits => { shift += bits; }});
+    let mass = 0;
+    for (const [a,b] of terms.values()) mass += a*a + b*b;
+    const scale = 1/Math.sqrt(mass);
+    for (const z of terms.values()) {
+      z[0] *= scale;
+      z[1] *= scale;
+    }
+    return {terms,retainedLog2:Math.log2(mass)-2*shift};
+  }
+
+  function pairCoefficient(terms,support,coords,t) {
+    let re = 0, im = 0;
+    for (const [label,[a,b]] of terms) {
+      if ((label & ~support) !== t) continue;
+      const sign = signalParity(label & coords) ? -1 : 1;
+      re += sign*a;
+      im += sign*b;
+    }
+    return [re,im];
   }
 
   function symbolicPairBlock(wires,gates,start) {
@@ -7610,10 +7810,11 @@ function createWidV7(kernelFactory) {
     // For a Hermitian Pauli P, (a I - i b P)†(a I - i b P) = (a² + b²) I.
     // Accumulate this norm analytically, without summing over addresses.
     let logMass = Math.log2(c*c + s*s);
+    const sites = ops.length ? pairSites(bits.length,plan) : [];
     const nodes = ops.map(({x,k,theta},i) => {
       const [a,b] = sincos(theta/2);
       logMass += Math.log2(a*a + b*b);
-      return {p:bit(i),neighbors:0n,sign:x & ref.support, target:0n,
+      return {p:bit(i),site:sites[i],neighbors:0n,sign:x & ref.support,target:0n,
         a:complex(a,0),b:timesI(complex(b,0),k-1)};
     });
     const columns = phaseColumns(ops,"x");
@@ -7650,69 +7851,267 @@ function createWidV7(kernelFactory) {
       node.target = target;
       node.neighbors = rest;
     }
-    const factors = connectedMasks(nodes.map(v => v.p | v.neighbors)).map(mask =>
-      pairTransform([...phaseIndices(mask)].map(i => nodes[i])));
-    function value(x) {
+    const factors = [];
+    let polynomial = false, expansion;
+    for (const mask of connectedMasks(nodes.map(v => v.p | v.neighbors))) {
+      const factor = pairTransform([...phaseIndices(mask)].map(i => nodes[i]));
+      if (!factor) { polynomial = true; break; }
+      factors.push(factor);
+    }
+    // A compact product can be evaluated directly. Wider products are
+    // collected in output coordinates once and reused by every query.
+    const compressed = polynomial && linearBasis(ops.map(op => op.x)).length > PAIR_RANK;
+    const search = polynomial || linearBasis(factors.flatMap(f => f.tests)).length > PAIR_RANK;
+    function work() {
+      if (polynomial) return BigInt(ops.length + 1);
+      return factors.reduce((sum,factor) => sum + factor.work(),0n);
+    }
+    function value(x,meter) {
       const {coords,t,k} = ref.shift(localWord(x) ^ ref.word);
       for (const check of checks) if (signalParity(t & check)) return czero;
       let z = timesI(base,k);
+      if (polynomial) {
+        expansion ??= pairPolynomial(ops,meter);
+        meter?.advance(BigInt(ops.length));
+        const coefficient = phaseScalar(...pairCoefficient(expansion.terms,ref.support,coords,t));
+        meter?.advance(1n);
+        return phaseMul(z,coefficient);
+      }
       for (const factor of factors) {
-        z = phaseMul(z,factor.value(coords | t));
+        z = phaseMul(z,factor.value(coords | t,meter));
         if (z === czero) break;
       }
       return z;
     }
-    function candidates(k) {
+    function candidates(k,estimate) {
+      if ((estimate && ops.length) || search) {
+        const terms = estimate ? sparseRotationTerms(ops,{rescale:true}) :
+          (expansion ??= pairPolynomial(ops)).terms;
+        return estimatedPairCandidates(wires.length,ref,ops,k,terms).map(([p,x]) => [p,externalWord(x)]);
+      }
       const dirs = Array.from(ref.pivots.values(), g => ({u:g.pivot,x:g.x}));
       for (const t of linearBasis(ops.map(op => op.x & ~ref.support))) dirs.push({u:t,x:t});
       return pairCandidates(ref.word,dirs,factors,k).map(([p,x]) => [p,externalWord(x)]);
     }
-    return {value,candidates,logMass};
+    return {value,candidates,logMass,work,compressed,search,
+      get retainedLog2() { return expansion?.retainedLog2; }};
   }
 
-  // Contract a connected set of transformations. Histories with identical
-  // signs on all remaining gates have exactly the same continuation.
-  function pairTransform(nodes) {
-    const tests = linearBasis(nodes.flatMap(v => [v.sign,v.target]));
-    function value(u) {
-      let terms = new Map([[0n,cone]]);
-      for (const node of nodes) {
-        const {p,neighbors,sign,target} = node;
-        let a = node.a, b = signalParity(sign & u) ? phaseNeg(node.b) : node.b;
-        if (target) {
-          const flip = signalParity(target & u);
-          if (!neighbors) {
-            a = flip ? b : a;
-            b = czero;
-          } else {
-            const half = complex(0.5,0);
-            const plus = phaseMul(half,phaseAdd(a,b));
-            const minus = phaseMul(half,phaseAdd(a,b,-1));
-            a = plus;
-            b = flip ? phaseNeg(minus) : minus;
-          }
-        }
-        const next = new Map(), toggle = neighbors & ~((p << 1n)-1n);
-        function add(key,z) {
-          if (z === czero) return;
-          const sum = phaseAdd(next.get(key) || czero,z);
-          if (sum === czero) next.delete(key);
-          else next.set(key,sum);
-        }
-        for (const [key,z] of terms) {
-          const rest = key & ~p;
-          add(rest,phaseMul(z,a));
-          add(rest ^ toggle,phaseMul(z,key & p ? phaseNeg(b) : b));
-        }
-        terms = next;
-      }
-      return terms.get(0n) || czero;
+  // Search in the block's own coordinates. Nonpivot bits select a translation
+  // and pivot bits select signs. The default uses a separate, coarse polynomial.
+  function estimatedPairCandidates(n,ref,ops,k,terms) {
+    const {support,pivots} = ref;
+    const active = ops.reduce((mask,op) => mask | op.x,0n);
+    function score(u) {
+      const coords = u & support, t = u ^ coords;
+      const [re,im] = pairCoefficient(terms,support,coords,t);
+      return re*re + im*im;
     }
-    return {tests,value};
+    function extend(st,q,b) {
+      const p = bit(q), pivot = support & p;
+      if (!(active & p)) return pivot || !b ? st : null;
+      const next = new Map();
+      for (const [label,[a,c]] of st.terms) {
+        if (!pivot && Boolean(label & p) !== Boolean(b)) continue;
+        const key = label & ~p, sign = pivot && b && (label & p) ? -1 : 1;
+        const v = next.get(key);
+        if (v) { v[0] += sign*a; v[1] += sign*c; }
+        else next.set(key,[sign*a,sign*c]);
+      }
+      // Distinct remaining labels are orthogonal, so their squared magnitudes
+      // give the prefix mass up to a factor common to this whole beam level.
+      let mass = 0;
+      for (const [a,c] of next.values()) mass += a*a + c*c;
+      if (mass > 0) return {terms:next,logM:Math.log(mass)};
+    }
+    let ranked;
+    if (n <= 8) ranked = smallCandidatePeaks(n,k,score);
+    else {
+      const beam = marginalBeam(n,k,{word:0n,terms,logM:0},extend);
+      const zero = ref.shift(ref.word);
+      const seeds = [0n,zero.coords | zero.t,...beam];
+      // A single coordinate can change either occupation of a Bosonic pair.
+      const moves = [..._bits(active), ...excitationPairs(n,active,null,(i,j) => {
+        const mask = bit(i) | bit(j);
+        return ops.reduce((w,op) => (op.x & mask) === mask ? w + op.theta**2 : w,0);
+      })];
+      ranked = refineCandidatePeaks(n,k,seeds,moves,score);
+    }
+    return ranked.map(([p,u]) => {
+      let x = ref.word ^ (u & ~support);
+      for (const m of _bits(u & support)) x ^= pivots.get(m).x;
+      return [Math.log2(p)/2,x];
+    });
   }
 
-  // Rank only the address parities read by each factor. Once a parity
-  // has no further uses the best k prefixes suffice for every continuation.
+  // Recover locality even when neighboring wires have distant indices.
+  function pairSites(n,plan) {
+    const adj = Array.from({length:n},() => new Set()), sites = [];
+    for (const [op,a,b] of plan) {
+      if (op === "r") sites.push(a);
+      if (op === "cx") { adj[a].add(b); adj[b].add(a); }
+    }
+    const degree = (a,b) => adj[a].size-adj[b].size;
+    const rank = new Map(), queue = [];
+    function visit(q) {
+      if (rank.has(q)) return;
+      rank.set(q,rank.size);
+      queue.push(q);
+    }
+    let head = 0;
+    for (const start of [...adj.keys()].sort(degree)) {
+      visit(start);
+      while (head < queue.length) {
+        for (const q of [...adj[queue[head++]]].sort(degree)) visit(q);
+      }
+    }
+    return sites.map(q => ({q,rank:rank.get(q)}));
+  }
+
+  // After substitution the quadratic signs are symmetric. Use cut rank
+  // only to price the possible summation orders, never as a table size.
+  function pairOrder(nodes) {
+    const mask = nodes.reduce((m,v) => m | v.p,0n);
+    const orders = [nodes];
+    for (const key of ["rank","q"]) {
+      const order = nodes.slice().sort((a,b) => a.site[key]-b.site[key]);
+      if (!orders.some(other => other.every((v,i) => v === order[i]))) orders.push(order);
+    }
+    // Choose a representation before constructing any monomials.
+    let best, width = PAIR_RANK + 1;
+    for (const order of orders) {
+      let pending = mask, basis = [], peak = 0;
+      for (const v of order) {
+        pending ^= v.p;
+        const next = basis.map(x => x & pending);
+        next.push(v.neighbors & pending);
+        basis = linearBasis(next);
+        peak = Math.max(peak,basis.length);
+        if (peak >= width) break;
+      }
+      if (peak < width) { best = order; width = peak; }
+    }
+    return best;
+  }
+
+  // Bind the two address parities only at readout. Target constraints
+  // with neighbors contribute the two coefficients of a parity test.
+  function pairWeights({a,b,sign,target,neighbors}) {
+    const weights = [], half = complex(0.5,0);
+    for (const z of sign ? [b,phaseNeg(b)] : [b]) {
+      if (!target) weights.push([a,z]);
+      else if (!neighbors) weights.push([a,czero],[z,czero]);
+      else {
+        const plus = phaseMul(half,phaseAdd(a,z));
+        const minus = phaseMul(half,phaseAdd(a,z,-1));
+        weights.push([plus,minus],[plus,phaseNeg(minus)]);
+      }
+    }
+    return u => weights[(signalParity(sign & u) << (target ? 1 : 0)) | signalParity(target & u)];
+  }
+
+  // Keep the sum as a product of symbolic pairs. A leaf contributes
+  // a+b or a-b to its neighbor. Two vertices with the same external
+  // neighbors are seen only through their XOR, so combine their weights.
+  function pairExpression(nodes) {
+    const reads = nodes.map(pairWeights), folds = [];
+    const live = new Map(nodes.map(({p,site,neighbors},i) => [p,{p,site,neighbors,i}]));
+    let mask = nodes.reduce((m,v) => m | v.p,0n);
+    function fold(a,b,kind) {
+      folds.push({i:a.i,j:b.i,kind});
+      live.delete(b.p);
+      mask ^= b.p;
+    }
+    let before;
+    do {
+      before = live.size;
+      for (const v of live.values()) {
+        const adj = v.neighbors & mask;
+        if (adj && adj === lowBit(adj)) fold(live.get(adj),v,"leaf");
+      }
+      for (const joined of [false,true]) {
+        const same = new Map();
+        for (const v of live.values()) {
+          const key = (v.neighbors & mask) | (joined ? v.p : 0n);
+          if (same.has(key)) fold(same.get(key),v,joined ? "joined" : "equal");
+          else same.set(key,v);
+        }
+      }
+    } while (live.size < before);
+    for (const v of live.values()) v.neighbors &= mask;
+
+    const order = pairOrder([...live.values()]);
+    if (!order) return null;
+
+    // Compile a straight-line product. A monomial records just the signs
+    // it flips on later variables. Merge equal monomials at every step.
+    const steps = [];
+    let pending = new Map([[0n,0]]), work = 0n;
+    for (const v of order) {
+      mask ^= v.p;
+      const flip = v.neighbors & mask, next = new Map();
+      const zero = new Uint16Array(pending.size), one = new Uint16Array(pending.size);
+      const sign = new Int8Array(pending.size);
+      function slot(key) {
+        if (!next.has(key)) next.set(key,next.size);
+        return next.get(key);
+      }
+      for (const [key,j] of pending) {
+        const rest = key & mask;
+        zero[j] = slot(rest);
+        one[j] = slot(rest ^ flip);
+        sign[j] = key & v.p ? -1 : 1;
+      }
+      steps.push({i:v.i,zero,one,sign,size:next.size});
+      work += BigInt(pending.size);
+      pending = next;
+    }
+
+    function evaluate(u,meter) {
+      const weights = reads.map(read => read(u));
+      for (const {i,j,kind} of folds) {
+        const [a,b] = weights[i], [c,d] = weights[j];
+        if (kind === "leaf") {
+          weights[i] = [phaseMul(a,phaseAdd(c,d)),phaseMul(b,phaseAdd(c,d,-1))];
+        } else {
+          weights[i] = [phaseAdd(phaseMul(a,c),phaseMul(b,d),kind === "joined" ? -1 : 1),
+            phaseAdd(phaseMul(a,d),phaseMul(b,c))];
+        }
+      }
+      let src = [cone];
+      for (const {i,zero,one,sign,size} of steps) {
+        const [a,b] = weights[i], dst = Array(size).fill(czero);
+        for (let j=0; j<zero.length; ++j) {
+          dst[zero[j]] = phaseAdd(dst[zero[j]],phaseMul(src[j],a));
+          dst[one[j]] = phaseAdd(dst[one[j]],phaseMul(src[j],b),sign[j]);
+        }
+        src = dst;
+        meter?.advance(BigInt(zero.length));
+      }
+      return src[0];
+    }
+    return {work,evaluate};
+  }
+
+  function pairTransform(nodes) {
+    const expression = pairExpression(nodes);
+    if (!expression) return null;
+    const tests = linearBasis(nodes.flatMap(v => [v.sign,v.target]));
+    const inputs = tests.reduce((mask,v) => mask | v,0n);
+    let last, result;
+    function value(u,meter) {
+      u &= inputs;
+      if (u !== last) {
+        result = expression.evaluate(u,meter);
+        last = u;
+      } else meter?.advance(expression.work);
+      return result;
+    }
+    return {tests,value,work:() => expression.work};
+  }
+
+  // The caller has at most PAIR_RANK independent tests across all stages.
+  // Once a parity has no further uses the best k prefixes suffice.
   function pairCandidates(origin,dirs,factors,k) {
     const tests = factors.flatMap(f => f.tests);
     for (const d of dirs) {
@@ -8764,7 +9163,7 @@ function createWidV7(kernelFactory) {
     const external = x => spinorPermute(x, at);
     return {
       summary: program.summary,
-      value: x => program.value(spinorPermute(x, site)),
+      value: (x,progress) => program.value(spinorPermute(x, site),progress),
       candidates(k, lookup) {
         const score = lookup && (x => lookup(external(x)));
         return program.candidates(k, score).map(external);
@@ -8881,7 +9280,7 @@ function createWidV7(kernelFactory) {
     const projected = pfaffianRingProgram({n, gates, start}, "pfaffian",
       {allowInteracting:true, allowEstimate:true});
     if (projected) return {...projected, summary:Object.freeze({...projected.summary, cutwidthBits})};
-    throw new RangeError("No supported Spinor projection or exact contraction fits this circuit. Bosonic Pair uses exact blocks with exponential memory per block.");
+    throw new RangeError("No supported Spinor projection or exact contraction fits this circuit. Bosonic Pair can search its symbolic blocks independently.");
   }
 
   // The determinants of the even and odd parity blocks of a matchgate
@@ -8927,9 +9326,13 @@ function createWidV7(kernelFactory) {
       const state = spinorFromPlan(circuit, {...plan, compiled, hasInteracting:false}, at);
       states.push({coefficient, state});
     }
-    function value(x) {
+    function value(x,progress) {
       let sum = czero;
-      for (const {coefficient, state} of states) sum = phaseAdd(sum, phaseMul(coefficient, state.rawValue(x)));
+      for (let i=0; i<states.length; ++i) {
+        const {coefficient,state} = states[i];
+        progress?.(i/states.length);
+        sum = phaseAdd(sum,phaseMul(coefficient,state.rawValue(x)));
+      }
       return scored(phaseValue(sum));
     }
     function candidates(k, lookup = value) {
@@ -9547,7 +9950,7 @@ function createWidV7(kernelFactory) {
       return logicalWord;
     }
 
-    function rawValue(address) {
+    function rawValue(address,progress) {
       if (!alphaRe && !alphaIm) return czero;
       const xRingOut = logicalToRing(address);
       const xPre = xRingOut ^ termFlipMask;
@@ -9586,6 +9989,7 @@ function createWidV7(kernelFactory) {
         const M = K + 4;
         const br = new Float64Array(M * M), bi = new Float64Array(M * M);
         for (let pqIdx = 0; pqIdx < pureQ.length; ++pqIdx) {
+          progress?.((pqIdx+1)/(pureQ.length+1));
           const {weight, F_r, F_i, qMask} = pureQ[pqIdx];
           let ov = diffMask & qMask, ovCnt = 0;
           while (ov && ovCnt < 4) { ov &= ov - 1n; ++ovCnt; }
@@ -9622,8 +10026,8 @@ function createWidV7(kernelFactory) {
       const finIm = baseRe * tPhIm + baseIm * tPhRe;
       return phaseScalar(finRe, finIm, alphaExp + totExp);
     }
-    function value(address) {
-      return scored(phaseValue(rawValue(address)));
+    function value(address,progress) {
+      return scored(phaseValue(rawValue(address,progress)));
     }
 
     // The projected state is alpha (1 + sum w_i Q_i) |T>, where each
@@ -9870,65 +10274,32 @@ function createWidV7(kernelFactory) {
       rotations: rotationsCount, omitted: 0, estimated: hasInteracting, errorBound: hasInteracting ? null : 0,
     });
 
-    // Single canonical determinant prefix-marginal Top-16 readout directly from Gamma (independent of candidateMode!):
     function candidates(k, lookup = value) {
       if (!k) return [];
-      if (n <= 8) {
-        const all = [];
-        let maxP = 0;
-        for (let x = 0n; x < bit(n); ++x) {
-          const p = probability(lookup(x));
-          const pn = Number(p);
-          if (pn > maxP) maxP = pn;
-          if (pn > 0) all.push([p, x, pn]);
-        }
-        const filtered = maxP > 0 ? all.filter(row => row[2] > 1e-28 * maxP) : all;
-        filtered.sort(rowOrder);
-        const out = filtered.slice(0, k).map(row => row[1]);
+      const score = word => probability(lookup(word));
+      function words(ranked) {
+        const out = ranked.map(row => row[1]);
         const last = bit(n) - 1n;
         if (out.length < k && !out.includes(last)) out.push(last);
         return out;
       }
-      const Gamma = getGamma();
-      const bw = Math.max(k, 16), WIN = 16;
+      if (n <= 8) return words(smallCandidatePeaks(n,k,score));
+      const Gamma = getGamma(), WIN = 16;
       let refWordPre = 0n;
       for (let q = 0; q < n; ++q) if (r[q]) refWordPre |= bit(q);
-      let beam = [{word: 0n, bits: [], par: 0, logM: 0}];
-      for (let q = 0; q < n; ++q) {
-        const next = [];
-        const qStart = Math.max(0, q - WIN + 1);
-        const qSub = [];
-        for (let j = qStart; j <= q; ++j) qSub.push(j);
-        for (const st of beam) {
-          for (let b = 0; b <= 1; ++b) {
-            if (q === n - 1 && ((st.par ^ b) !== parityBit)) continue;
-            const winBits = st.bits.slice(qStart);
-            winBits.push(b);
-            const dLog = exactSubsetLogMarginal(Gamma, qSub, winBits);
-            const prevLog = qSub.length > 1 ? exactSubsetLogMarginal(Gamma, qSub.slice(0, -1), winBits.slice(0, -1)) : 0;
-            if (dLog > -700 && prevLog > -700) {
-              next.push({
-                word: b ? (st.word | bit(q)) : st.word,
-                bits: [...st.bits, b],
-                par: st.par ^ b,
-                logM: st.logM + (dLog - prevLog),
-              });
-            }
-          }
+      const beam = marginalBeam(n,k,{word:0n,bits:[],par:0,logM:0},(st,q,b) => {
+        if (q === n-1 && (st.par ^ b) !== parityBit) return;
+        const qStart = Math.max(0,q-WIN+1), qSub = [];
+        for (let j=qStart; j<=q; ++j) qSub.push(j);
+        const winBits = st.bits.slice(qStart);
+        winBits.push(b);
+        const dLog = exactSubsetLogMarginal(Gamma,qSub,winBits);
+        const prevLog = qSub.length > 1 ? exactSubsetLogMarginal(Gamma,qSub.slice(0,-1),winBits.slice(0,-1)) : 0;
+        if (dLog > -700 && prevLog > -700) {
+          return {bits:[...st.bits,b],par:st.par ^ b,logM:st.logM + (dLog-prevLog)};
         }
-        if (!next.length) break;
-        next.sort((a, b) => (b.logM - a.logM) || compare(a.word, b.word));
-        if (next.length > bw) next.length = bw;
-        beam = next;
-      }
-      const seedsPre = [refWordPre, ...beam.map(st => st.word)];
-      const evalMap = new Map();
-      const scoreOut = wOut => {
-        let sc = evalMap.get(wOut);
-        if (sc === undefined) { sc = probability(lookup(wOut)); evalMap.set(wOut, sc); }
-        return sc;
-      };
-      for (const sOut of [...new Set(seedsPre.map(w => ringToLogical(w ^ termFlipMask)))].slice(0, 16)) scoreOut(sOut);
+      });
+      const seeds = [...new Set([refWordPre,...beam].map(w => ringToLogical(w ^ termFlipMask)))].slice(0,16);
 
       // Build active logical bit list and prioritized 2-bit excitation pairs from T and pureQ:
       let activeSiteMask = 0n;
@@ -9939,62 +10310,8 @@ function createWidV7(kernelFactory) {
         }
       }
       for (let qi = 0; qi < pureQ.length; ++qi) activeSiteMask |= pureQ[qi].qMask;
-      const activeSites = [];
-      for (let i = 0; i < n; ++i) if ((activeSiteMask >> BigInt(i)) & 1n) activeSites.push(i);
-      const pairMasks = [];
-      if (activeSites.length <= 28) {
-        const scoredPairs = [];
-        for (let ia = 0; ia < activeSites.length; ++ia) {
-          const i = activeSites[ia], li = at ? at[i] : i;
-          for (let ib = ia + 1; ib < activeSites.length; ++ib) {
-            const j = activeSites[ib], lj = at ? at[j] : j;
-            const w = Math.hypot(Tre[i * n + j], Tim[i * n + j]);
-            scoredPairs.push([w, bit(li) ^ bit(lj)]);
-          }
-        }
-        scoredPairs.sort((a, b) => b[0] - a[0]);
-        for (let idx = 0; idx < scoredPairs.length; ++idx) pairMasks.push(scoredPairs[idx][1]);
-      } else {
-        const maxSpan = n > 40 ? Math.min(n, 12) : n;
-        for (let ia = 0; ia < activeSites.length; ++ia) {
-          const i = activeSites[ia], li = at ? at[i] : i;
-          for (let d = 1; d < maxSpan; ++d) {
-            const j = (i + d) % n;
-            if (!((activeSiteMask >> BigInt(j)) & 1n)) continue;
-            if (j <= i && maxSpan === n) continue;
-            const lj = at ? at[j] : j;
-            pairMasks.push(bit(li) ^ bit(lj));
-          }
-        }
-      }
-
-      const maxEvals = n > 48 ? 320 : 800;
-      const topSeeds = [...evalMap.entries()].sort((a, b) => compareProb(b[1], a[1]) || compare(a[0], b[0])).slice(0, 6);
-      for (let [cur, curP] of topSeeds) {
-        let imp = true, passes = 0;
-        while (imp && passes < 5 && evalMap.size < maxEvals) {
-          imp = false; ++passes;
-          let bestW = cur, bestP = curP;
-          for (let pi = 0; pi < pairMasks.length && evalMap.size < maxEvals; ++pi) {
-            const cand = cur ^ pairMasks[pi];
-            const p = scoreOut(cand);
-            if (compareProb(p, bestP) > 0) { bestP = p; bestW = cand; imp = true; }
-          }
-          cur = bestW; curP = bestP;
-        }
-      }
-      const topWave = [...evalMap.entries()].sort((a, b) => compareProb(b[1], a[1]) || compare(a[0], b[0])).slice(0, 8);
-      for (const [pk] of topWave) {
-        const lim = Math.min(pairMasks.length, n);
-        for (let pi = 0; pi < lim && evalMap.size < maxEvals + 224; ++pi) scoreOut(pk ^ pairMasks[pi]);
-      }
-      const ranked = [];
-      for (const [wOut, p] of evalMap) if (Number(p) > 0) ranked.push([p, wOut]);
-      ranked.sort(rowOrder);
-      const out = ranked.slice(0, k).map(row => row[1]);
-      const last = bit(n) - 1n;
-      if (out.length < k && !out.includes(last)) out.push(last);
-      return out;
+      const moves = excitationPairs(n,activeSiteMask,at,(i,j) => Math.hypot(Tre[i*n+j],Tim[i*n+j]));
+      return words(refineCandidatePeaks(n,k,seeds,moves,score));
     }
 
     return {summary, value, rawValue, candidates};
@@ -10004,7 +10321,7 @@ function createWidV7(kernelFactory) {
     const {n, gates, start} = circuit;
     const folded = foldBasisControls(n,gates,start);
     if (folded.word !== undefined) return basisProgram(n,folded);
-    if (maxBits === "pair") return pairProgram({...circuit,gates:folded.gates});
+    if (maxBits === "pair") return pairProgram({...circuit,gates:folded.gates},!requireFull);
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
       const {n:data, marked, iterations} = amplification;
@@ -10140,10 +10457,13 @@ function createWidV7(kernelFactory) {
     const circuit = oracleInput(input, start, maxBits);
     const {n} = circuit, {summary, value, candidates} = oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits);
     const cache = new Map();
-    function at(address) {
+    function at(address,progress) {
       const key = Number.isSafeInteger(address) ? BigInt(address) : address;
-      if (cache.has(key)) return cache.get(key);
-      const x = checkedAddress(n, key), z = value(x);
+      if (cache.has(key)) {
+        progress?.(1);
+        return cache.get(key);
+      }
+      const x = checkedAddress(n, key), z = value(x,progress);
       const result = summary.estimated ?
         Object.freeze({real:z.real, imag:z.imag, score:probability(z), estimated:true}) : z;
       function toString() {
@@ -10153,12 +10473,16 @@ function createWidV7(kernelFactory) {
         const text = formatNumber(result.real, 17) + formatNumber(result.imag, 17, true) + "i";
         if (summary.method === "basis") return `A(${x}) = ${text}`;
         if (summary.normWarning) return `A(${x}) ≈ ${text}\nNorm warning: total probability before rescaling was 2^(${summary.logMass}).`;
+        if (summary.phase?.backend === "pair-symbolic") {
+          return `A(${x}) ≈ ${text}\nBosonic Pair estimate from a compressed symbolic polynomial. Phase and magnitude may be inaccurate.`;
+        }
         return `A(${x}) ≈ ${text}` + (summary.phase?.backend === "quartic" ? "\nSpinor projection estimate." : summary.estimated ?
           `\nEstimate with ${summary.omitted} of ${summary.rotations} residual rotations omitted.` : "");
       }
       const row = Object.freeze({address:x, summary, oneShot:() => result, toString});
       if (cache.size === 16) cache.delete(cache.keys().next().value);
       cache.set(x, row);
+      progress?.(1);
       return row;
     }
     const read = x => at(x).oneShot();

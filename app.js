@@ -432,8 +432,8 @@ h q[23];
     const {method, estimated, omitted, rotations, weighted, joint, baked, phase} = row.summary;
     if (method === "basis") return "Deterministic basis state";
     if (phase?.backend === "pair-exact") return "Bosonic Pair · exact blocks";
+    if (phase?.backend === "pair-symbolic") return "Bosonic Pair · compressed symbolic estimate";
     if (phase?.backend === "quartic") return "Spinor projection estimate";
-    if (phase?.backend === "pair") return "Bosonic Pair estimate";
     if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
     if (method === "grover") return "Verified Grover circuit";
     if (method === "amplification") return "Verified amplification";
@@ -451,11 +451,10 @@ h q[23];
       return `Norm warning · Total probability was ${mass} before renormalization. Amplitudes may be inaccurate.`;
     }
     if (summary.phase?.backend === "quartic") return "Spinor projection estimate · Normalized probabilities. Phase and probability may be inaccurate.";
-    if (summary.phase?.backend === "pair") {
-      if (summary.totalProbability != null) return "Bosonic Pair estimate · Full norm checked. Fidelity is unknown.";
-      const {normSamples, normSpread} = summary.phase;
-      const warning = normSpread == null || normSpread > 0.1 ? "Normalization is uncertain." : "Normalization is sampled.";
-      return `Bosonic Pair estimate · ${normSamples} samples · ${warning} Full norm unverified.`;
+    if (summary.phase?.backend === "pair-symbolic") {
+      const log = summary.phase.retainedLog2;
+      const weight = log == null ? "" : ` Squared norm before normalization was 2^(${log.toFixed(2)}).`;
+      return `Bosonic Pair estimate · Compressed symbolic polynomial.${weight} Phase and magnitude may be far off.`;
     }
     const method = summary.phase?.tableFree ? "phase polynomial" : `${summary.active} active bits`;
     return `Estimate · ${method} · ${summary.omitted} of ${summary.rotations} residual rotations omitted. Phase and probability may be inaccurate.`;
@@ -618,7 +617,8 @@ h q[23];
     setExportEnabled();
     $("inspect").disabled = !compiled;
     $("scoreInfo").classList.toggle("norm-warning", Boolean(results?.summary.normWarning));
-    $("scoreInfo").hidden = !candidates?.length || Boolean(results && !results.summary.estimated && !results.summary.normWarning);
+    $("scoreInfo").hidden = !candidates?.length || Boolean(results && !results.summary.estimated &&
+      !results.summary.normWarning && !results.summary.candidateSource);
     const empty = $("resultEmpty");
     empty.hidden = Boolean(hasResult);
     if (!hasResult && !empty.classList.contains("error")) {
@@ -661,6 +661,7 @@ h q[23];
   let clockTimer, started;
   function busy(active, elapsed = 0) {
     clearInterval(clockTimer);
+    if (!active) $("ampProgress").hidden = true;
     if (active) {
       started = performance.now() - elapsed;
       clockTimer = setInterval(() => {
@@ -726,15 +727,8 @@ h q[23];
       $("cutwidthBits").value = mode;
     }
     const estimates = $("allowEstimates");
-    if (mode === "pair") {
-      estimates.dataset.previous ??= String(estimates.checked);
-      estimates.checked = true;
-    } else if (estimates.dataset.previous !== undefined) {
-      estimates.checked = estimates.dataset.previous === "true";
-      delete estimates.dataset.previous;
-    }
-    $("allowEstimates").disabled = mode === "pair" || mode === "phase";
-    if ($("candidateMode")) $("candidateMode").disabled = mode === "pair" || mode === "pfaffian";
+    estimates.disabled = mode === "phase";
+    if ($("candidateMode")) $("candidateMode").disabled = mode === "pfaffian" || mode === "pair";
     if ($("cutwidthBits")) $("cutwidthBits").disabled = mode === "pair" || mode === "auto" || mode === "phase";
   }
   $("signalBits").onchange = () => {
@@ -774,7 +768,9 @@ h q[23];
       renderRows();
       $("ampHeading").textContent = data.summary.estimated ? "Est. amplitude" : "Amplitude";
       $("probabilityHeading").textContent = data.summary.estimated ? "Est. probability" : "Probability";
-      $("scoreText").textContent = data.summary.estimated || data.summary.normWarning ? estimateNotice(data.summary) : "Reading amplitudes…";
+      $("scoreText").textContent = data.summary.estimated || data.summary.normWarning ? estimateNotice(data.summary) :
+        data.summary.candidateSource ? "Bosonic Pair estimates which addresses to show. It computes each amplitude and probability with exact blocks." :
+        "Reading amplitudes…";
       message(`Reading ${candidates.length} amplitudes…`, "busy", duration(data.elapsed));
     } else if (data.type === "equation") {
       if (!compiled) return;
@@ -789,6 +785,7 @@ h q[23];
     } else if (data.type === "results") {
       busy(false);
       results = data;
+      if (data.summary.phase?.backend === "pair-symbolic") $("scoreText").textContent = estimateNotice(data.summary);
       rankedCandidates = null;
       partial.clear();
       renderRows();
@@ -845,6 +842,7 @@ h q[23];
   $("formula").ontoggle = showOriginalSum;
   function askAddress(resume = false) {
     probed = null;
+    $("probeProgress").hidden = true;
     $("formula").hidden = true;
     $("contracted").hidden = true;
     $("oneOracle").hidden = true;
@@ -979,8 +977,8 @@ h q[23];
       engine.parseBasis(basis.value.trim()), updateOracle, receive,
       {maxBits,
         ...(mode === "pfaffian" ? {cutwidthBits: bits} : {}),
-        requireFull:mode !== "pair" && (mode === "phase" || !$("allowEstimates").checked),
-        ...(candidateMode && mode !== "pair" && mode !== "pfaffian" ? {candidateMode} : {})});
+        requireFull:mode === "phase" || !$("allowEstimates").checked,
+        ...(candidateMode && !$("candidateMode").disabled ? {candidateMode} : {})});
   }
   function queryOracle(words, mode = "manual") {
     try {
@@ -1011,10 +1009,40 @@ h q[23];
     }
     return entries;
   }
-  function updateOracle(session) {
+  function showProgress(id, label, fraction) {
+    const box = $(id);
+    box.hidden = !label;
+    if (!label) return;
+    const [name, bar, percent] = box.children;
+    name.textContent = name.title = label;
+    if (fraction == null) {
+      bar.removeAttribute("value");
+      percent.textContent = "…";
+    } else {
+      bar.value = fraction;
+      percent.textContent = Math.floor(100*fraction) + "%";
+    }
+  }
+  function updateOracle(session, progressOnly = false) {
     if (oracleSession !== session) return;
-    const {rows, error, paused, current, summary} = session;
-    const stage = session.building ? "Preparing the circuit…" : "Preparing the Oracle…";
+    const {rows, error, paused, summary, progress} = session;
+    const current = progress ? String(progress.address) : session.current;
+    const active = current != null && !paused && !error;
+    const label = active && `A(${current})`;
+    const count = oracleTargets.filter(x => rows.has(x)).length;
+    const done = count === oracleTargets.length;
+    showProgress("ampProgress", session.building && progress &&
+      `${progress.index+1}/${progress.total} · ${label}`, progress?.fraction);
+    showProgress("probeProgress", $("probe").open && probed !== null &&
+      !rows.has(String(probed)) && label, progress?.fraction);
+    if (oracleTargets.length) {
+      const complete = count === 1 ? `A(${oracleTargets[0]})` : `${count} amplitudes`;
+      showProgress("oracleProgress", done ? complete : label, done ? 1 : progress?.fraction);
+    }
+    // Progress ticks must not rebuild the results table or disturb selection.
+    if (progressOnly) return;
+    const stage = progress ? "Resolving amplitude…" :
+      session.building ? "Preparing the circuit…" : "Preparing the Oracle…";
     if (!results && candidates) {
       let added = false;
       for (const [x] of candidates) {
@@ -1030,8 +1058,6 @@ h q[23];
       else if (error) showAnswer(null, error);
     }
     if (!oracleTargets.length) return;
-    const count = oracleTargets.filter(x => rows.has(x)).length;
-    const done = count === oracleTargets.length;
     const ranked = done && oracleByProbability && count > 1;
     const {n, start} = session.circuit;
     $("oracleStatus").className = error ? "error" : "";

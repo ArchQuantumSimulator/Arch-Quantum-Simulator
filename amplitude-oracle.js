@@ -4,7 +4,7 @@ function createAmplitudeOracle(engine, source, start, update, receive, options) 
   const rows = new Map(), inflight = new Set();
   let circuit, worker, compiled = false, initialized = false, probe = [], wanted = [];
   const session = {rows, build, query, inspect, exportPhase, stop, error:"", busy:false, paused:false,
-    building:false, current:null, summary:null,
+    building:false, current:null, summary:null, progress:null,
     get circuit() {
       if (!circuit) {
         const [n] = engine._parse(source);
@@ -22,11 +22,18 @@ function createAmplitudeOracle(engine, source, start, update, receive, options) 
   }
 
   function onSimulation(data) {
+    if (data.type === "progress") {
+      const sameAddress = session.progress?.address === data.address;
+      session.progress = data;
+      update(session,sameAddress || !session.busy);
+      return;
+    }
     if (data.summary) session.summary = data.summary;
     if (data.type === "compiled") {
       compiled = true;
       circuit = {n:data.stats.n, start};
     } else if (data.type === "row" || data.type === "address") {
+      session.progress = null;
       const x = String(data.address);
       inflight.delete(x);
       rows.set(x, {address:x, short:data.short[0], full:data.full[0], exact:data.exact[0], summary:data.summary});
@@ -53,6 +60,7 @@ function createAmplitudeOracle(engine, source, start, update, receive, options) 
     session.building = session.busy = false;
     session.paused = true;
     session.current = null;
+    session.progress = null;
     probe = wanted = [];
   }
 

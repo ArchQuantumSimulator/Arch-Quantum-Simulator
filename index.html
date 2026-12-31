@@ -67,7 +67,7 @@
       </div>
       <div class="oracle-settings">
         <div class="mode-field"><label for="signalBits">Oracle mode</label>
-        <select id="signalBits" autocomplete="off" title="Bosonic Pair evaluates small blocks exactly and estimates larger connected circuits. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
+        <select id="signalBits" autocomplete="off" title="Bosonic Pair computes amplitudes using symbolic blocks and labels compressed results as estimates. Allow estimates applies only to candidate selection in this mode. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
           <option value="pair">Bosonic Pair</option>
           <option value="pfaffian" selected>Spinor Pfaffian</option>
           <option value="auto">Auto</option>
@@ -97,7 +97,7 @@
           <option value="marginal">Marginalize u → z</option>
           <option value="analytic">Analytic F₂ polarity</option>
         </select>
-        </div><label title="Clear to require every rotation. Numerical rounding still applies."><input type="checkbox" id="allowEstimates" autocomplete="off" disabled>Allow estimates</label>
+        </div><label title="In Bosonic Pair, use Spinor’s search strategy to estimate which addresses to show. Bosonic Pair always computes their amplitudes. In other modes, clear to require every rotation."><input type="checkbox" id="allowEstimates" autocomplete="off" disabled>Allow estimates</label>
       </div>
       </div>
     </section>
@@ -160,6 +160,7 @@
               <span id="scoreText"></span>
               <button class="button compact" id="allOracle"><span data-icon="target"></span>Amplitude oracle</button>
             </div>
+            <label id="ampProgress" class="amp-progress" hidden><span></span><progress max="1"></progress><span aria-hidden="true"></span></label>
             <div id="ampTools" hidden>
               <div class="bar-key"><span>Real</span><span>Imaginary</span></div>
               <div class="segments" aria-label="Amplitude display" role="group">
@@ -218,6 +219,7 @@
         </div>
         <span id="probeHint">Use decimal, 0b binary or 0x hexadecimal.</span>
       </form>
+      <label id="probeProgress" class="amp-progress" hidden><span></span><progress max="1"></progress><span aria-hidden="true"></span></label>
       <div id="answer" aria-live="polite"></div>
       <button type="button" class="button compact" id="oneOracle" hidden><span data-icon="target"></span>Query with amplitude oracle</button>
       <details id="contracted" hidden>
@@ -251,6 +253,7 @@
       </form>
       <div id="oracleStatus" role="status"></div>
       <div id="oracleBody" hidden>
+        <label id="oracleProgress" class="amp-progress" hidden><span></span><progress max="1"></progress><span aria-hidden="true"></span></label>
         <div class="oracle-actions">
           <button class="button compact" id="oracleStop" hidden><span data-icon="stop"></span>Stop</button>
           <button class="button compact" id="oracleOrder" hidden>Sort by probability</button>
@@ -293,7 +296,7 @@
       <p>Amplitudes shows up to 16 candidate addresses. Select a row or bar to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
       <p>In the table, mint bars show real components and gold bars show imaginary components. Negative values extend left of zero. Components plots both parts around zero, and Magnitude plots |A|. Amplitude bars share a scale set by the largest displayed magnitude. Probability is |A|².</p>
       <p>Arch folds known input bits into controlled gates before forming hidden signs. The circuit diagram retains the original gates. Reversible X, CX and CCX circuits on a basis input have a single output with probability 1.</p>
-      <p>Bosonic Pair checks the full probability sum for independent exact blocks and for projections through 18 qubits. A norm warning indicates a deviation above 0.000001 before rescaling. Larger projections use sampled normalization. A small sum for the displayed addresses alone cannot establish lost probability.</p>
+      <p>Bosonic Pair uses symbolic blocks. It compresses large polynomials and labels the resulting amplitudes and probabilities as estimates. Magnitudes and phases can differ substantially from the exact values. Allow estimates changes only candidate selection. Check it for Spinor’s fast prefix search and peak refinement. Clear it to rank small sets of address parities exhaustively or search with more terms. Both searches can miss peaks on large circuits. The Bits budget has no effect in this mode.</p>
       <h3>Amplitude oracle</h3>
       <p>Choose Oracle to query up to 16 addresses, even before running a simulation. Arch prepares one reader from the original gates and shares its values with the inspector and simulation.</p>
       <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. Estimates can come from projection, sampling or omitted rotations. Its phase and probability can differ substantially from those of the input circuit.</p>

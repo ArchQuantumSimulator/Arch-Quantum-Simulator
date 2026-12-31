@@ -644,6 +644,38 @@ code, #gateList { color: var(--mint); font: 14px/1.6 var(--mono); }
 #oracleForm .inline-form { align-items: center; }
 #oracleStatus { margin-top: 11px; font-size: 13px; color: var(--mint); overflow-wrap: anywhere; }
 #oracleStatus.error { color: var(--warn); }
+.amp-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font: 12px/1.5 var(--mono);
+  color: var(--medium);
+}
+.amp-progress span:first-child {
+  max-width: 48%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.amp-progress span:last-child { color: var(--mint); min-width: 4ch; text-align: right; }
+.amp-progress progress {
+  flex: 1;
+  min-width: 0;
+  height: 9px;
+  accent-color: var(--mint);
+}
+.amp-progress progress[value] {
+  appearance: none;
+  background: var(--line);
+  border: 0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.amp-progress progress::-webkit-progress-bar { background: var(--line); }
+.amp-progress progress::-webkit-progress-value { background: var(--mint); }
+.amp-progress progress::-moz-progress-bar { background: var(--mint); }
+#ampProgress { margin: 8px 18px; }
 .oracle-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
 #oracleMeta { font-size: 12px; color: var(--medium); }
 #oracleList { max-height: 32dvh; overflow: auto; margin-top: 7px; border: 1px solid var(--line); border-radius: 7px; }
