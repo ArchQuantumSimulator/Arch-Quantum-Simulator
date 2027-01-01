@@ -21,7 +21,8 @@ const html = read("index.html")
   .replace(/  <script src="[^"]+" defer><\/script>\n/g, "")
   .replace("</body>", () => {
     const files = [...read("index.html").matchAll(/<script src="([^"]+)" defer>/g)];
-    return files.map(([, name]) => {
+    return files.map(([, src]) => {
+      const name = src.split("?")[0]; // Browser cache versions are not part of local file names.
       const source = read(name).replace(/<\/script/gi, "<\\/script");
       return "<script>\n// " + name + "\n" + source + "\n</script>";
     }).join("\n") + "\n</body>";
