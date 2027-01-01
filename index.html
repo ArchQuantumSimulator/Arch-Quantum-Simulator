@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0a100f">
+  <meta name="theme-color" content="#0b1011">
   <meta name="description" content="An offline OpenQASM quantum simulator with a routed circuit viewer and signed Walsh polynomial readout.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Arch · Quantum Simulator</title>
@@ -12,175 +12,190 @@
   <script src="widv7.js" defer></script>
   <script src="amplitude-oracle.js" defer></script>
   <script src="simulator.js" defer></script>
+  <script src="i18n.js" defer></script>
   <script src="circuit.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <header class="masthead">
     <div class="identity">
-      <img src="logo.svg" alt="" width="43" height="43">
+      <img src="logo.svg" alt="" width="39" height="39">
       <h1>Arch</h1>
-      <span class="product">Quantum Simulator</span>
+      <span class="product" data-t="product">Quantum Simulator</span>
     </div>
-    <svg id="wave" aria-hidden="true" viewBox="0 0 500 70" preserveAspectRatio="none"></svg>
     <div class="actions">
-      <button class="icon-btn" id="help" aria-label="Simulator guide" title="Simulator guide (?)" data-icon="help"></button>
-      <button class="button secondary" id="open" title="Open a local OpenQASM file (Ctrl+O)">
-        <span data-icon="folder"></span><span>Open<span class="wide-label"> QASM</span></span>
+      <label class="language select-wrap">
+        <span data-icon="globe"></span>
+        <select id="language" data-label="language" data-tip="language" autocomplete="off">
+          <option value="en" lang="en">English</option>
+          <option value="zh" lang="zh-Hans">简体中文</option>
+          <option value="ja" lang="ja">日本語</option>
+        </select>
+        <span data-icon="down"></span>
+      </label>
+      <button class="icon-btn" id="help" data-tip="guideTip" data-label="guide" data-icon="help"></button>
+      <span class="divider"></span>
+      <button class="button secondary" id="openOracle" data-tip="oracleTip" data-label="oracleTitle">
+        <span data-icon="target"></span><span data-t="oracleTitle">Amplitude oracle</span>
       </button>
-      <input type="file" id="file" accept=".qasm,.qasm2,.qasm3,.txt,text/plain" hidden>
-      <button class="button primary" id="run" title="Run simulation (Ctrl+Enter)">
-        <span id="runIcon" data-icon="play"></span><span id="runLabel">Run simulation</span><kbd>Ctrl ↵</kbd>
+      <button class="button primary" id="run" aria-label="Run simulation">
+        <span id="runIcon" data-icon="play"></span><span id="runLabel">Run simulation</span><span id="shortRun">Run</span><kbd>Ctrl ↵</kbd>
       </button>
     </div>
   </header>
 
   <main id="workspace">
-    <section class="panel editor-panel" aria-label="Circuit editor">
-      <div class="panel-head editor-head">
-        <div class="title"><span data-icon="code"></span><h2>OpenQASM</h2></div>
-        <div class="example-wrap">
-          <button id="examples" class="button compact" aria-expanded="false" aria-haspopup="true">
-            <span data-icon="library"></span>Examples<span data-icon="down"></span>
-          </button>
-          <div id="presets" class="menu" hidden></div>
+    <div class="sidebar">
+      <section class="panel editor-panel" data-label="editor">
+        <div class="panel-head editor-head">
+          <div class="title"><span data-icon="code"></span><h2>OpenQASM</h2></div>
+          <div class="example-wrap">
+            <button id="examples" class="compact" aria-expanded="false" aria-controls="presets">
+              <span data-icon="library"></span><span data-t="examples">Examples</span><span data-icon="down"></span>
+            </button>
+            <div id="presets" class="menu" hidden></div>
+          </div>
+          <span class="divider"></span>
+          <button class="icon-btn" id="open" data-tip="openTip" data-label="open" data-icon="folder"></button>
+          <input type="file" id="file" accept=".qasm,.qasm2,.qasm3,.txt,text/plain" hidden>
+          <button class="icon-btn" id="saveSource" data-tip="saveSourceTip" data-label="saveSource" data-icon="download"></button>
         </div>
-      </div>
-      <div class="file-bar">
-        <span data-icon="file"></span><span id="filename">ring-interference.qasm</span>
-        <span id="changed" title="Edited" hidden>●</span>
-        <button id="openOracle" title="Query addresses directly from the source" aria-label="Open amplitude oracle"><span data-icon="target"></span>Oracle</button>
-        <button class="icon-btn mini" id="saveSource" title="Download circuit (Ctrl+Shift+S)" aria-label="Download circuit" data-icon="download"></button>
-      </div>
-      <div class="editor" id="editor">
-        <div id="lineFocus" aria-hidden="true" hidden></div>
-        <pre id="numbers" aria-hidden="true"></pre>
-        <pre id="highlight" aria-hidden="true"></pre>
-        <textarea id="source" aria-label="OpenQASM source" spellcheck="false" wrap="off" autocorrect="off"
-          autocomplete="off" autocapitalize="off" placeholder="Paste OpenQASM 2 or 3 here"></textarea>
-      </div>
-      <div class="setup">
-      <div class="basis-bar">
-        <label for="basis">Input state</label>
-        <button class="icon-btn mini" id="basisHelp" title="Input format and qubit order" aria-label="Input format and qubit order" data-icon="info"></button>
-        <div class="basis-field"><span>|</span><input id="basis" value="0" placeholder="0" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="basis-note"><span>⟩</span></div>
-      </div>
-      <div class="oracle-settings">
-        <div class="mode-field"><label for="signalBits">Oracle mode</label>
-        <select id="signalBits" autocomplete="off" title="Bosonic Pair evaluates symbolic coefficients and labels results with approximate signs as estimates. Allow estimates applies only to candidate selection in this mode. Spinor Pfaffian forces periodic-ring Thouless-Pfaffian contraction up to the specified cutwidth bit budget. Auto folds the binary phase polynomial. Phase (full sum) keeps every rotation. Custom or numeric settings run direct coefficient tables.">
-          <option value="pair">Bosonic Pair</option>
-          <option value="pfaffian" selected>Spinor Pfaffian</option>
-          <option value="auto">Auto</option>
-          <option value="phase">Phase (full sum)</option>
-          <option value="bits">Custom bits</option>
-          <option value="0">0 bits</option>
-          <option value="2">2 bits</option>
-          <option value="12">12 bits</option>
-          <option value="14">14 bits</option>
-          <option value="16">16 bits</option>
-          <option value="18">18 bits</option>
-          <option value="19">19 bits</option>
-          <option value="20">20 bits</option>
-          <option value="21">21 bits</option>
-          <option value="22">22 bits</option>
-          <option value="23">23 bits</option>
-          <option value="24">24 bits</option>
-          <option value="25">25 bits</option>
-          <option value="26">26 bits (1 GiB)</option>
-        </select>
-        </div><div class="budget-field"><label for="cutwidthBits">Bits</label>
-        <input id="cutwidthBits" type="number" min="0" step="1" value="26" inputmode="numeric" autocomplete="off"
-               title="User-specified cutwidth / table bit budget (any nonnegative integer; 20 bits = 16 MiB, 26 bits = 1 GiB, 28 bits = 4 GiB)">
-        </div><div class="rank-field"><label for="candidateMode">Top 16</label>
-        <select id="candidateMode" autocomplete="off" disabled title="Polynomial-time method used to read the top 16 candidate addresses from the polynomial.">
-          <option value="prefix" selected>Sequential prefix mass</option>
-          <option value="marginal">Marginalize u → z</option>
-          <option value="analytic">Analytic F₂ polarity</option>
-        </select>
-        </div><label title="In Bosonic Pair, use Spinor’s search strategy to estimate which addresses to show. Bosonic Pair always computes their amplitudes. In other modes, clear to require every rotation."><input type="checkbox" id="allowEstimates" autocomplete="off" disabled>Allow estimates</label>
-      </div>
-      </div>
-    </section>
-    <div id="split" role="separator" aria-label="Editor width" tabindex="0" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="56" aria-valuenow="33"></div>
+        <div class="editor" id="editor">
+          <div id="lineFocus" aria-hidden="true" hidden></div>
+          <pre id="numbers" aria-hidden="true"></pre>
+          <pre id="highlight" aria-hidden="true"></pre>
+          <textarea id="source" data-label="source" spellcheck="false" wrap="off" autocorrect="off"
+            autocomplete="off" autocapitalize="off" data-placeholder="sourceHint"></textarea>
+        </div>
+        <div class="file-bar">
+          <span data-icon="file"></span><span id="filename">interference-chain.qasm</span>
+          <span id="changed" data-tip="edited" data-label="edited" hidden>●</span>
+          <span id="cursor"></span>
+        </div>
+      </section>
+      <section class="panel setup" aria-labelledby="settingsTitle">
+        <div class="title"><span data-icon="sliders"></span><h2 id="settingsTitle" data-t="settings">Simulation settings</h2>
+          <svg id="wave" aria-hidden="true" viewBox="0 0 240 52" preserveAspectRatio="none"></svg>
+        </div>
+        <div class="settings-fields">
+          <div class="mode-field">
+            <label for="signalBits" data-t="engine">Engine</label>
+            <div class="select-wrap">
+              <span data-icon="pair" id="engineIcon"></span>
+              <select id="signalBits" autocomplete="off">
+                <option value="pair" selected>Bosonic Pair</option>
+                <option value="pfaffian">Spinor</option>
+              </select>
+              <span data-icon="down"></span>
+            </div>
+          </div>
+          <div class="basis-bar">
+            <div class="with-info">
+              <label for="basis" data-t="input">Input state</label>
+              <button class="info-btn" id="basisHelp" data-tip="inputHelp" data-label="inputHelp" data-icon="info"></button>
+            </div>
+            <div class="basis-field"><span>|</span><input id="basis" value="0" placeholder="0" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="basis-note"><span>⟩</span></div>
+          </div>
+        </div>
+        <div class="estimate-field" id="matchgateField" hidden>
+          <label for="matchgateRouting" data-t="matchgateRouting">Matchgate routing</label>
+          <button class="info-btn" id="matchgateHelp" data-icon="info" data-tip="routeHelp" data-label="routeHelp"></button>
+          <span id="matchgateHint" class="sr-only" data-t="routeHelp"></span>
+          <input type="checkbox" id="matchgateRouting" aria-describedby="matchgateHint" autocomplete="off" disabled>
+        </div>
+        <div class="budget-field" id="spinorBudget" hidden>
+          <label for="cutwidthBits" data-t="bits">Cutwidth (bits)</label>
+          <input id="cutwidthBits" type="number" min="0" step="1" value="26" inputmode="numeric" autocomplete="off" data-tip="bitsHelp" disabled>
+        </div>
+        <div class="estimate-field">
+          <label for="allowEstimates" data-t="estimates">Allow estimates</label>
+          <button class="info-btn" id="estimatesHelp" aria-describedby="estimateHint" data-icon="info"></button>
+          <span class="sr-only" id="estimateHint"></span>
+          <input type="checkbox" id="allowEstimates" aria-describedby="estimateHint" autocomplete="off" checked>
+        </div>
+      </section>
+    </div>
+    <div id="split" role="separator" data-label="resize" tabindex="0" aria-orientation="vertical" aria-valuemin="24" aria-valuemax="56" aria-valuenow="32"></div>
 
     <div class="output">
-      <section class="panel circuit-panel" id="circuit" aria-label="Quantum circuit">
+      <section class="panel circuit-panel" id="circuit" data-label="circuit">
         <div class="panel-head circuit-head">
-          <div class="title"><span data-icon="circuit"></span><h2>Circuit</h2></div>
-          <div class="segments" aria-label="Circuit view">
-            <button id="logical" aria-pressed="false">Logical</button>
-            <button id="routed" aria-pressed="true">Routed</button>
+          <div class="title"><span data-icon="circuit"></span><h2 data-t="circuit">Circuit</h2></div>
+          <div class="segments" role="group" data-label="circuitView">
+            <button id="logical" aria-pressed="false" data-t="logical">Logical</button>
+            <button id="routed" aria-pressed="true" data-t="routed">Routed</button>
           </div>
+          <span class="divider"></span>
           <div class="zoom">
-            <button class="icon-btn mini" id="zoomOut" title="Zoom out" aria-label="Zoom out" data-icon="minus"></button>
-            <button id="zoomLevel" title="Reset circuit zoom">100%</button>
-            <button class="icon-btn mini" id="zoomIn" title="Zoom in" aria-label="Zoom in" data-icon="plus"></button>
+            <button class="icon-btn mini" id="zoomOut" data-tip="zoomOut" data-label="zoomOut" data-icon="minus"></button>
+            <button id="zoomLevel" data-tip="resetZoom">100%</button>
+            <button class="icon-btn mini" id="zoomIn" data-tip="zoomIn" data-label="zoomIn" data-icon="plus"></button>
           </div>
-          <button class="icon-btn" id="expand" title="Expand circuit" aria-label="Expand circuit" data-icon="expand"></button>
+          <button class="icon-btn" id="expand" data-tip="expand" data-label="expand" data-icon="expand"></button>
         </div>
         <div class="diagram-area" id="diagramArea">
-          <div id="diagramScroll" tabindex="0" aria-label="Circuit diagram">
-            <div id="diagramSpace"><svg id="diagram" role="img" aria-label="Circuit gates"></svg></div>
+          <div id="diagramScroll" tabindex="0" data-label="diagram">
+            <div id="diagramSpace"><svg id="diagram" role="img" data-label="gates"></svg></div>
           </div>
-          <div class="empty" id="diagramEmpty">Run a circuit to see its gates</div>
+          <div class="empty" id="diagramEmpty" data-t="emptyCircuit">Run the circuit to see its gates</div>
         </div>
         <div id="routeOverview" hidden>
           <span id="layerRange"></span>
-          <div id="routeMap" role="slider" tabindex="0" aria-label="First visible ring layer"
-               aria-controls="diagramScroll" aria-valuemin="1"
-               title="Click or drag to explore the ring. Gold shows routing swaps and mint shows circuit gates.">
+          <div id="routeMap" role="slider" tabindex="0" data-label="firstLayer"
+               aria-controls="diagramScroll" aria-valuemin="1" data-tip="routeTip">
             <canvas aria-hidden="true"></canvas><span id="mapWindow"></span>
           </div>
         </div>
         <dl class="metrics" id="metrics">
-          <div><dt>Qubits</dt><dd id="qubits">–</dd></div>
-          <div title="Layers of the routed ring schedule"><dt>Depth</dt><dd id="depth">–</dd></div>
-          <div title="Swaps inserted by the router"><dt>Swaps</dt><dd id="swaps">–</dd></div>
-          <div><dt>Hidden signs</dt><dd id="hiddenCount">–</dd></div>
-          <div><dt>Factors</dt><dd id="factors">–</dd></div>
+          <div><dt><span data-icon="qubit"></span><span data-t="qubits">Qubits</span></dt><dd id="qubits">–</dd></div>
+          <div data-tip="depthTip"><dt><span data-icon="layers"></span><span data-t="depth">Depth</span></dt><dd id="depth">–</dd></div>
+          <div data-tip="swapTip"><dt><span data-icon="swap"></span><span data-t="swaps">Swaps</span></dt><dd id="swaps">–</dd></div>
+          <div><dt><span data-icon="hidden"></span><span data-t="hidden">Hidden signs</span></dt><dd id="hiddenCount">–</dd></div>
+          <div><dt><span data-icon="factor"></span><span data-t="factors">Factors</span></dt><dd id="factors">–</dd></div>
         </dl>
       </section>
 
-      <section class="panel results" id="results" aria-label="Simulation results">
+      <section class="panel results" id="results" data-label="results">
         <div class="results-head">
-          <nav role="tablist" aria-label="Output view">
-            <button id="tab-amps" role="tab" aria-controls="amps" aria-selected="true"><span data-icon="pulse"></span>Amplitudes<span id="badge" hidden></span></button>
-            <button id="tab-positions" role="tab" aria-controls="positions" aria-selected="false" tabindex="-1">Positions</button>
-            <button id="tab-polynomial" role="tab" aria-controls="polynomial" aria-selected="false" tabindex="-1">Polynomial</button>
+          <nav role="tablist" data-label="resultView">
+            <button id="tab-amps" role="tab" aria-controls="amps" aria-selected="true"><span data-icon="pulse"></span><span data-t="amplitudes">Amplitudes</span><span id="badge" hidden></span></button>
+            <button id="tab-positions" role="tab" aria-controls="positions" aria-selected="false" tabindex="-1"><span data-icon="list"></span><span data-t="positions">Positions</span></button>
+            <button id="tab-polynomial" role="tab" aria-controls="polynomial" aria-selected="false" tabindex="-1"><span data-icon="function"></span><span data-t="polynomial">Polynomial</span></button>
           </nav>
           <div class="result-actions">
-            <button class="icon-btn" id="inspect" title="Inspect any basis address" aria-label="Inspect a basis address" data-icon="target" disabled></button>
-            <button class="icon-btn" id="copy" title="Copy current result" aria-label="Copy current result" data-icon="copy" disabled></button>
-            <button class="icon-btn" id="save" title="Download current result (Ctrl+S)" aria-label="Download current result" data-icon="download" disabled></button>
+            <button class="icon-btn" id="inspect" data-tip="inspectTip" data-label="inspect" data-icon="search" disabled></button>
+            <span class="divider"></span>
+            <button class="icon-btn" id="copy" data-tip="copy" data-label="copy" data-icon="copy" disabled></button>
+            <button class="icon-btn" id="save" data-tip="saveTip" data-label="save" data-icon="download" disabled></button>
           </div>
         </div>
         <div class="result-body">
           <div class="result-view" id="amps" role="tabpanel" aria-labelledby="tab-amps">
             <div id="scoreInfo" hidden>
-              <span id="scoreText"></span>
-              <button class="button compact" id="allOracle"><span data-icon="target"></span>Amplitude oracle</button>
+              <span data-icon="info"></span><span id="scoreText"></span>
+              <button class="compact" id="allOracle"><span data-icon="target"></span><span data-t="oracle">Oracle</span></button>
             </div>
             <label id="ampProgress" class="amp-progress" hidden><span></span><progress max="1"></progress><span aria-hidden="true"></span></label>
             <div id="ampTools" hidden>
-              <div class="bar-key"><span>Real</span><span>Imaginary</span></div>
-              <div class="segments" aria-label="Amplitude display" role="group">
-                <button data-display="table" aria-pressed="true">Table</button>
-                <button data-display="components" aria-pressed="false">Components</button>
-                <button data-display="magnitude" aria-pressed="false">Magnitude</button>
+              <div class="bar-key"></div>
+              <div class="segments" data-label="ampDisplay" role="group">
+                <button data-display="table" aria-pressed="true"><span data-icon="table"></span><span data-t="table">Table</span></button>
+                <button data-display="components" aria-pressed="false"><span data-icon="bars"></span><span data-t="components">Components</span></button>
+                <button data-display="magnitude" aria-pressed="false"><span data-icon="magnitude"></span><span data-t="magnitude">Magnitude</span></button>
               </div>
             </div>
             <div id="ampPlot" hidden></div>
             <div class="scroll-table" id="ampTable">
-              <table aria-label="Amplitude candidates">
-                <thead><tr><th>Address</th><th>Basis state</th><th id="ampHeading">Amplitude</th><th id="probabilityHeading">Probability</th></tr></thead>
+              <table data-label="candidates">
+                <thead><tr><th data-t="address">Address</th><th data-t="basis">Basis state</th><th id="ampHeading">Amplitude</th><th id="probabilityHeading">Probability</th></tr></thead>
                 <tbody id="ampRows"></tbody>
               </table>
             </div>
           </div>
           <div class="result-view" id="positions" role="tabpanel" aria-labelledby="tab-positions" hidden>
             <div class="scroll-table">
-              <table aria-label="First 16 stored positions">
-                <thead><tr><th>Position</th><th>Stored Walsh factor</th></tr></thead>
+              <table data-label="positionList">
+                <thead><tr><th data-t="position">Position</th><th data-t="factor">Stored Walsh factor</th></tr></thead>
                 <tbody id="factorRows"></tbody>
               </table>
             </div>
@@ -188,132 +203,126 @@
           <div class="result-view" id="polynomial" role="tabpanel" aria-labelledby="tab-polynomial" tabindex="0" hidden>
             <div id="expression"></div>
           </div>
-          <div class="empty" id="resultEmpty">Run a circuit to see its results</div>
+          <div class="empty" id="resultEmpty">Run the circuit to see results</div>
         </div>
-        <div class="result-note"><span data-icon="info"></span><span id="caption">Candidate addresses · Qubit 0 is the rightmost bit.</span></div>
+        <div class="result-note"><span data-icon="info"></span><span id="caption"></span></div>
       </section>
     </div>
   </main>
 
   <footer>
-    <div id="status" role="status"><span class="led"></span><span id="message">Initializing…</span><span id="duration"></span></div>
-    <div class="engine"><span data-icon="chip"></span>Wid V7 <b>·</b> Local engine <b>·</b> <span id="build"></span></div>
+    <div id="status" role="status"><span class="led"></span><span id="message"></span><span id="duration"></span></div>
+    <div class="engine"><span data-icon="chip"></span><span data-t="local">Local engine</span><b>·</b> Wid V7 <b>·</b> <span id="build"></span></div>
   </footer>
   <div id="toast" role="status" hidden></div>
-  <div id="drop" hidden><span data-icon="folder"></span>Drop a QASM file to run it</div>
+  <div id="drop" hidden><span data-icon="folder"></span><span data-t="drop">Drop a QASM file to run it</span></div>
   <div id="tip" role="tooltip" hidden></div>
 
-  <dialog id="circuitDialog" aria-label="Expanded circuit"></dialog>
+  <dialog id="circuitDialog" data-label="expanded"></dialog>
   <dialog id="probe" class="modal" aria-labelledby="probeTitle">
     <div class="panel-head">
-      <div class="title"><span data-icon="target"></span><h2 id="probeTitle">Inspect amplitude</h2></div>
-      <button class="icon-btn" data-close aria-label="Close" data-icon="close"></button>
+      <div class="title"><span data-icon="search"></span><h2 id="probeTitle" data-t="probe">Inspect amplitude</h2></div>
+      <button class="icon-btn" data-close data-label="close" data-icon="close"></button>
     </div>
     <div class="modal-body">
-      <p>Evaluate any output address from the original circuit.</p>
       <form id="probeForm">
-        <label for="address">Basis address</label>
+        <label for="address" data-t="basisAddress">Basis address</label>
         <div class="inline-form">
-          <input id="address" value="0" autocomplete="off" spellcheck="false" autocapitalize="off">
-          <button class="button primary" id="query" type="submit">Evaluate</button>
+          <input id="address" value="0" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="probeHint">
+          <button class="button primary" id="query" type="submit" data-t="evaluate">Evaluate</button>
         </div>
-        <span id="probeHint">Use decimal, 0b binary or 0x hexadecimal.</span>
+        <span id="probeHint" data-t="addressHint"></span>
       </form>
       <label id="probeProgress" class="amp-progress" hidden><span></span><progress max="1"></progress><span aria-hidden="true"></span></label>
       <div id="answer" aria-live="polite"></div>
-      <button type="button" class="button compact" id="oneOracle" hidden><span data-icon="target"></span>Query with amplitude oracle</button>
+      <button type="button" class="compact" id="oneOracle" hidden><span data-icon="target"></span><span data-t="oneOracle">Open in oracle</span></button>
       <details id="contracted" hidden>
-        <summary>Oracle result</summary>
+        <summary data-t="oracleResult">Oracle result</summary>
         <div id="equationInfo"></div>
         <pre id="equationText" tabindex="0"></pre>
         <div class="oracle-actions">
-          <button class="button compact" id="saveEquation"><span data-icon="download"></span>Download result</button>
-          <button class="button compact" id="savePhase"><span data-icon="download"></span>Download phase equation</button>
+          <button class="compact" id="saveEquation"><span data-icon="download"></span><span data-t="save">Download result</span></button>
+          <button class="compact" id="savePhase"><span data-icon="download"></span><span data-t="savePhase">Download phase equation</span></button>
         </div>
       </details>
       <details id="formula" hidden>
-        <summary>Original Walsh sum</summary>
+        <summary data-t="walsh">Original Walsh sum</summary>
         <pre id="addressSum" tabindex="0"></pre>
-        <button class="button" id="saveSum"><span data-icon="download"></span>Download expression</button>
+        <button class="compact" id="saveSum"><span data-icon="download"></span><span data-t="saveSum">Download expression</span></button>
       </details>
     </div>
   </dialog>
   <dialog id="oracleDialog" class="modal" aria-labelledby="oracleTitle">
     <div class="panel-head">
-      <div class="title"><span data-icon="target"></span><h2 id="oracleTitle">Amplitude oracle</h2></div>
-      <button class="icon-btn" data-close aria-label="Close" data-icon="close"></button>
+      <div class="title"><span data-icon="target"></span><h2 id="oracleTitle" data-t="oracleTitle">Amplitude oracle</h2></div>
+      <button class="icon-btn" data-close data-label="close" data-icon="close"></button>
     </div>
     <div class="modal-body">
       <form id="oracleForm">
-        <label for="oracleTargets">Output addresses <span>Up to 16, in query order</span></label>
+        <label for="oracleTargets"><span data-t="outputAddresses">Output addresses</span> <small data-t="addressLimit">Up to 16, in query order</small></label>
         <div class="inline-form">
           <textarea id="oracleTargets" required rows="2" spellcheck="false" placeholder="0, 1, 0b10, 0x3"></textarea>
-          <button class="button primary" type="submit">Query</button>
+          <button class="button primary" type="submit" data-t="query">Query</button>
         </div>
       </form>
       <div id="oracleStatus" role="status"></div>
       <div id="oracleBody" hidden>
         <label id="oracleProgress" class="amp-progress" hidden><span></span><progress max="1"></progress><span aria-hidden="true"></span></label>
         <div class="oracle-actions">
-          <button class="button compact" id="oracleStop" hidden><span data-icon="stop"></span>Stop</button>
-          <button class="button compact" id="oracleOrder" hidden>Sort by probability</button>
-          <button class="button compact" id="copyOracle" disabled><span data-icon="copy"></span>Copy results</button>
-          <button class="button compact" id="saveOracle"><span data-icon="download"></span>Results TSV</button>
+          <button class="compact" id="oracleStop" hidden><span data-icon="stop"></span><span data-t="stop">Stop</span></button>
+          <button class="compact" id="oracleOrder" hidden></button>
+          <button class="compact" id="copyOracle" disabled><span data-icon="copy"></span><span data-t="copyResults">Copy results</span></button>
+          <button class="compact" id="saveOracle"><span data-icon="download"></span><span data-t="saveResults">Results TSV</span></button>
         </div>
         <div id="oracleMeta"></div>
         <div id="oracleList" tabindex="0">
-          <table aria-label="Oracle results">
-            <thead><tr><th title="Original query index">Index</th><th>Address</th><th id="oracleHeading">Amplitude</th><th id="oracleProbability">Probability</th></tr></thead>
+          <table data-label="oracleResults">
+            <thead><tr><th data-tip="indexTip" data-t="index">Index</th><th data-t="address">Address</th><th id="oracleHeading"></th><th id="oracleProbability"></th></tr></thead>
             <tbody id="oracleRows"></tbody>
           </table>
         </div>
         <details id="oracleMath">
-          <summary>About this reader</summary>
-          <p>Arch reads the original gates once for the selected input. The simulator, inspector and Oracle share the resulting complex amplitudes and probabilities.</p>
-          <p>Clifford gates determine a reference state. The Oracle applies commuting diagonal phases at the requested address. It can track a repeated shift by a complex ratio. For overlapping shifts, it adds amplitudes when all later rotations and the final address treat their histories identically.</p>
-          <p>Auto represents the branch signs with one binary quadratic form. It packs the rows into masks and combines terms that have the same remaining signs. Phase (full sum) keeps every rotation without allocating a sign table. Top 16 selects how candidate addresses are read directly from the polynomial: sequential O(n) bit-prefix subcube mass (default), marginalizing hidden u signs into z-factors, or an analytic F₂ polarity solve.</p>
-          <p>Numeric settings select the older coefficient tables. Each extra bit doubles their memory. Clear Allow estimates to require every rotation.</p>
-          <p>When a rotation does not fit, an estimate keeps its Clifford part. Even a normalized estimate can have an incorrect phase or probability. A wider table can improve the answer but does not guarantee accuracy.</p>
+          <summary data-t="aboutReader">About this reader</summary>
+          <p data-t="readerInfo"></p>
+          <p data-t="pairInfo"></p>
+          <p data-t="spinorInfo"></p>
         </details>
       </div>
     </div>
   </dialog>
   <dialog id="guide" class="modal" aria-labelledby="guideTitle">
     <div class="panel-head">
-      <div class="title"><span data-icon="help"></span><h2 id="guideTitle">Using Arch</h2></div>
-      <button class="icon-btn" data-close aria-label="Close" data-icon="close"></button>
+      <div class="title"><span data-icon="help"></span><h2 id="guideTitle" data-t="guide">Using Arch</h2></div>
+      <button class="icon-btn" data-close data-label="close" data-icon="close"></button>
     </div>
     <div class="modal-body">
-      <p>Open a local file, choose an example, or write a flat OpenQASM 2 or 3 circuit. Run it to route the gates on a ring and build the signed Walsh polynomial. All computation stays in this browser.</p>
-      <h3>Gates and measurements</h3>
+      <p data-t="intro"></p>
+      <h3 data-t="settings"></h3>
+      <p id="basis-note" data-t="basisInfo"></p>
+      <p id="pair-note" data-t="pairInfo"></p>
+      <p id="spinor-note" data-t="spinorInfo"></p>
+      <h3 data-t="gates"></h3>
       <p id="gateList"></p>
-      <p>Use radians or multiples of π, such as <code>ry(-pi/4)</code>. Terminal measurements describe readout. Arch displays the amplitudes before measurement.</p>
-      <h3>Input state</h3>
-      <p id="basis-note">Start with an unsigned address in decimal, binary (<code>0b101</code>), hexadecimal (<code>0x5</code>) or octal (<code>0o5</code>). Qubit 0 is the rightmost bit.</p>
-      <h3>Circuit and results</h3>
-      <p>Logical shows the original gates. Routed schedules independent gates in parallel on the ring and reuses placements until a barrier or the end. Depth counts ring layers. Swaps counts only the moves the router inserts.</p>
-      <p>Arrows at the top and bottom connect the ends of the ring. Hover over a gate to see its logical qubits and physical sites. For long routes, click or drag the overview to move across layers and sites. Gold marks routing swaps and mint marks circuit gates.</p>
-      <p>Amplitudes shows up to 16 candidate addresses. Select a row or bar to inspect its value or the original Walsh sum. Copy and download include the completed rows in display order.</p>
-      <p>In the table, mint bars show real components and gold bars show imaginary components. Negative values extend left of zero. Components plots both parts around zero, and Magnitude plots |A|. Amplitude bars share a scale set by the largest displayed magnitude. Probability is |A|².</p>
-      <p>Arch folds known input bits into controlled gates before forming hidden signs. The circuit diagram retains the original gates. Reversible X, CX and CCX circuits on a basis input have a single output with probability 1.</p>
-      <p>Bosonic Pair combines equivalent rotations and evaluates the symbolic product at the requested address. A corrected projection restores all sign interactions. If some signs remain approximate, the result is labeled as an estimate. Phase and magnitude can be far off even when total probability is one.</p>
-      <p>In Bosonic Pair, Allow estimates changes only candidate selection. Check it for Spinor’s fast prefix search and peak refinement. Clear it to rank addresses using the block’s own parity and shift expressions. Both searches can miss peaks on large circuits. The Bits budget has no effect in this mode.</p>
-      <h3>Amplitude oracle</h3>
-      <p>Choose Oracle to query up to 16 addresses, even before running a simulation. Arch prepares one reader from the original gates and shares its values with the inspector and simulation.</p>
-      <p>Exact amplitudes include an algebraic expression. Numerical results use floating-point arithmetic. Estimates can come from projection, sampling or omitted rotations. Its phase and probability can differ substantially from those of the input circuit.</p>
-      <p>Arch verifies Grover gates and scratch cleanup before using a closed form. Stop keeps any completed values.</p>
-      <p>When the batch finishes, candidates appear in descending probability order. The oracle keeps the original query index when sorting. The bounded search can miss a global peak. Probability bars are relative to the largest listed probability. Decimal values are subject to floating-point rounding.</p>
-      <p>Positions shows the first 16 factors in storage order. Polynomial shows the complete expression. Copy or download the selected view to keep full precision.</p>
-      <h3>Keyboard shortcuts</h3>
+      <p data-t="measureInfo"></p>
+      <h3 data-t="circuit"></h3>
+      <p data-t="circuitInfo"></p>
+      <h3 data-t="results"></h3>
+      <p data-t="candidateInfo"></p>
+      <p data-t="plotInfo"></p>
+      <p data-t="factorInfo"></p>
+      <h3 data-t="oracleTitle"></h3>
+      <p data-t="readerInfo"></p>
+      <p data-t="queryInfo"></p>
+      <h3 data-t="shortcuts"></h3>
       <dl class="shortcuts">
-        <div><dt>Run simulation</dt><dd><kbd>Ctrl Enter</kbd></dd></div>
-        <div><dt>Open QASM</dt><dd><kbd>Ctrl O</kbd></dd></div>
-        <div><dt>Save result</dt><dd><kbd>Ctrl S</kbd></dd></div>
-        <div><dt>Save source</dt><dd><kbd>Ctrl Shift S</kbd></dd></div>
-        <div><dt>Close dialog or stop calculation</dt><dd><kbd>Esc</kbd></dd></div>
+        <div><dt data-t="run"></dt><dd><kbd>Ctrl Enter</kbd></dd></div>
+        <div><dt data-t="open"></dt><dd><kbd>Ctrl O</kbd></dd></div>
+        <div><dt data-t="save"></dt><dd><kbd>Ctrl S</kbd></dd></div>
+        <div><dt data-t="saveSource"></dt><dd><kbd>Ctrl Shift S</kbd></dd></div>
+        <div><dt data-t="escape"></dt><dd><kbd>Esc</kbd></dd></div>
       </dl>
     </div>
   </dialog>
-  <noscript>Arch needs JavaScript to run the local simulator.</noscript>
+  <noscript>Arch needs JavaScript to run locally. 请启用 JavaScript。JavaScript を有効にしてください。</noscript>
 </body>
 </html>

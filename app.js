@@ -2,11 +2,24 @@
   "use strict";
   const $ = id => document.getElementById(id);
   const engine = createWidV7();
-  const version = "Build " + engine.build;
-  $("build").textContent = version;
-  $("guideTitle").textContent = "Using Arch · " + version;
-  document.title = "Arch · " + version + " · Quantum Simulator";
+  const {t, diagnostic} = ArchLocale;
+  ArchLocale.init(refreshLanguage);
   const paths = {
+    globe: '<circle cx="12" cy="12" r="9.3"/><ellipse cx="12" cy="12" rx="4.3" ry="9.3"/><path d="M3 12h18"/>',
+    search: '<circle cx="10.5" cy="10.5" r="7.2"/><path d="m16 16 5 5M10.5 8v5M8 10.5h5"/>',
+    sliders: '<path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>',
+    pair: '<circle cx="8.3" cy="12" r="6.2"/><circle cx="15.7" cy="12" r="6.2"/>',
+    spinor: '<ellipse cx="12" cy="12" rx="10" ry="5" transform="rotate(-40 12 12)"/><path d="M12 21V3m-3 3 3-3 3 3"/>',
+    qubit: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(-32 12 12)"/>',
+    layers: '<path d="m2 7 10-5 10 5-10 5L2 7Zm0 5 10 5 10-5M2 17l10 5 10-5"/>',
+    swap: '<path d="M3 7h17l-4-4m5 14H4l4 4"/>',
+    hidden: '<path d="M4 9h16m-8-5v10M4 20h16"/>',
+    factor: '<path d="M20 5H6l6 7-6 7h14"/>',
+    list: '<path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/>',
+    function: '<path d="M2 19q4 2 5-4l2-8q1-5 5-4M4 10h8M14 12l7 7m0-7-7 7"/>',
+    table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/>',
+    bars: '<path d="M2 12h20M5 12V5m5 7v7m5-7V3m5 9v4" stroke-width="2.3"/>',
+    magnitude: '<path d="M4 19V9m5 10V4m6 15v-7m5 7V7" stroke-width="2.3"/>',
     help: '<circle cx="12" cy="12" r="9.25"/><path d="M9.3 9a2.75 2.75 0 1 1 4.5 2.2c-1.1.8-1.8 1.1-1.8 2.4M12 17h.01"/>',
     folder: '<path d="M3 19V6a2 2 0 0 1 2-2h5l2 2h6a2 2 0 0 1 2 2v2M3 19l2.5-8a1.4 1.4 0 0 1 1.4-1H21a1 1 0 0 1 1 1.3L20 19a1.4 1.4 0 0 1-1.5 1H4a1 1 0 0 1-1-1Z"/>',
     play: '<path d="M6 4.5Q6 3 7.5 4l12 7q1.5 1 0 2l-12 7Q6 21 6 19.5Z" fill="currentColor"/>',
@@ -34,23 +47,41 @@
   }
   for (const el of document.querySelectorAll("[data-icon]")) setIcon(el, el.dataset.icon);
 
-  // A small interference pattern across the title bar.
-  const wave = $('wave');
-  let ribbons = "";
-  for (let i = 0; i < 17; ++i) {
-    let d = "";
-    for (let j = 0; j <= 180; ++j) {
-      const x = j / 180, t = i / 16;
-      const envelope = Math.sin(x * Math.PI) ** 1.6;
-      const y = 35 + envelope * (Math.sin(x * Math.PI * 5.5 - 2.2 * t + .45) * 19 +
-                Math.sin(x * Math.PI * 8 + 3 * t) * 5 + (t - .5) * 13);
-      d += (j ? "L" : "M") + (500 * x).toFixed(1) + " " + y.toFixed(1);
-    }
-    ribbons += `<path d="${d}" stroke="url(#spectrum)" opacity="${.22 + .21 * (i/16)}" fill="none" stroke-width=".78"/>`;
-  }
-  wave.innerHTML = `<defs><linearGradient id="spectrum"><stop stop-color="#55eab8" stop-opacity="0"/><stop offset=".27" stop-color="#4ee9b5"/><stop offset=".54" stop-color="#48e8b3"/><stop offset=".75" stop-color="#39c697"/><stop offset="1" stop-color="#48daa9" stop-opacity="0"/></linearGradient></defs>${ribbons}`;
+  // A fan of phase-shifted curves sits alongside the settings title.
+  const curves = Array.from({length: 20}, (_, i) => {
+    const u = i / 19;
+    const points = Array.from({length: 121}, (_, j) => {
+      const x = j / 120, a = x * Math.PI;
+      const y = 26 + Math.sin(a) * (18 * Math.sin(6*a - 2.8*u) + 6*Math.cos(2*a + 2*u));
+      return (2*j) + "," + y.toFixed(2);
+    });
+    return '<polyline points="' + points.join(" ") + '"/>';
+  });
+  $("wave").innerHTML = '<defs><linearGradient id="flow"><stop stop-color="var(--mint)" stop-opacity="0"/>' +
+    '<stop offset=".38" stop-color="var(--mint)"/><stop offset=".7" stop-color="var(--cyan)"/>' +
+    '<stop offset="1" stop-color="var(--cyan)" stop-opacity="0"/></linearGradient></defs>' +
+    '<g stroke="url(#flow)" stroke-width=".95" fill="none">' + curves.join("") + '</g>';
 
   const presets = [
+    ["Interference chain", 5, `OPENQASM 3.0;
+include "stdgates.inc";
+qubit[5] q;
+bit[5] c;
+
+h q;
+ry(pi/4) q[1];
+rz(pi/3) q[3];
+ry(pi/7) q[4];
+cx q[0], q[1];
+ry(pi/8) q[0];
+cz q[1], q[2];
+cx q[2], q[3];
+ry(pi/7) q[2];
+cx q[3], q[4];
+rx(pi/3) q[3];
+ry(pi/6) q[4];
+c = measure q;
+`],
     ["Ring interference", 5, engine._EXAMPLE],
     ["Bell pair", 2, `OPENQASM 3.0;
 include "stdgates.inc";
@@ -293,18 +324,21 @@ h q[23];
     for (const key of document.querySelectorAll("kbd")) key.textContent = key.textContent.replace("Ctrl", "⌘");
   }
   $("gateList").textContent = engine.gates.join("  ");
-  $("open").setAttribute("aria-label", "Open QASM file");
 
-  function message(text, state = "", elapsed = "") {
+  let statusText = () => "";
+  function updateStatus() {
+    $("message").textContent = $("message").title = statusText();
+  }
+  function message(getText, state = "", elapsed = "") {
+    statusText = getText;
     status.className = state;
-    $("message").textContent = text;
-    $("message").title = text;
+    updateStatus();
     $("duration").textContent = elapsed;
   }
   function notify(text, error = false) {
     clearTimeout(toastTimeout);
     const toast = $("toast");
-    const owner = $("oracleDialog").open ? $("oracleDialog") : document.body;
+    const owner = $("oracleDialog").open ? $("oracleDialog") : $("probe").open ? $("probe") : document.body;
     if (toast.parentElement !== owner) owner.append(toast);
     toast.textContent = text;
     toast.hidden = false;
@@ -322,7 +356,7 @@ h q[23];
       ? event.clientY + 16 : event.clientY - height - 10) + "px";
   }
   function hideTip() { tip.hidden = true; }
-  const drawCircuit = createCircuitViewer($("circuit"), showTip, hideTip, setIcon);
+  const drawCircuit = createCircuitViewer($("circuit"), showTip, hideTip, setIcon, t);
   document.addEventListener("pointerdown", hideTip);
   window.addEventListener("blur", hideTip);
   window.addEventListener("resize", hideTip);
@@ -381,7 +415,7 @@ h q[23];
     for (const line of lines) lineStart.push(lineStart.at(-1) + line.length + 1);
     lastRange = "";
     $("editor").style.setProperty("--gutter", Math.max(50, String(lines.length).length * 8 + 30) + "px");
-    editorUpdate();
+    cursorMoved();
   }
   function cursorMoved() {
     let l = 0, r = lineStart.length - 1;
@@ -391,6 +425,7 @@ h q[23];
       else r = i;
     }
     caret = l;
+    $("cursor").textContent = t("cursor", l+1, source.selectionStart-lineStart[l]+1);
     editorUpdate();
   }
   source.addEventListener("scroll", editorUpdate, {passive: true});
@@ -427,37 +462,35 @@ h q[23];
     const op = imaginary[0], im = imaginary.slice(1);
     return `${re}<span class="operator">${op === "-" ? "−" : "+"}</span><span class="imaginary">${im}i</span>`;
   }
-  function oracleMethod(row) {
-    if (!row) return "Pending";
+  function oracleMethod(row, translate = t) {
+    if (!row) return translate("pending");
     const {method, estimated, omitted, rotations, weighted, joint, baked, phase} = row.summary;
-    if (method === "basis") return "Deterministic basis state";
-    if (phase?.backend === "pair-exact") return phase.correctionDirections ?
-      "Bosonic Pair · corrected projection" : "Bosonic Pair · exact blocks";
-    if (phase?.backend === "pair-symbolic") return "Bosonic Pair · symbolic estimate";
-    if (phase?.backend === "quartic") return "Spinor projection estimate";
-    if (estimated) return `Estimate · ${omitted} of ${rotations} residual rotations omitted`;
-    if (method === "grover") return "Verified Grover circuit";
-    if (method === "amplification") return "Verified amplification";
-    if (row.summary.pfaffian) return "Direct numerical amplitude · spinor Pfaffian";
-    if (phase?.rotations) return row.exact ? "Exact scalar · phase polynomial" : "Direct numerical amplitude · phase polynomial";
-    if (joint) return "Direct numerical amplitude · coherent sum";
-    if (baked) return row.exact ? "Exact scalar · Pauli-frame baking" : "Direct numerical amplitude · Pauli-frame baking";
-    if (weighted) return "Direct numerical amplitude · complex ratio";
-    return row.exact ? "Exact scalar" : "Direct numerical amplitude";
+    if (method === "basis") return translate("basisMethod");
+    if (phase?.backend === "pair-exact") return translate(phase.correctionDirections ? "pairCorrected" : "pairExact");
+    if (phase?.backend === "pair-symbolic") return translate("pairEstimate");
+    if (phase?.backend === "matchgate-routing") return translate(estimated ? "routeEstimate" : "routeExact");
+    if (estimated && phase?.mode === "pfaffian") return translate("spinorEstimate");
+    if (estimated) return translate("omitted", omitted, rotations);
+    if (method === "grover" || method === "amplification") return translate(method);
+    const reason = row.summary.pfaffian ? "pfaffian" : phase?.rotations ? "phase" :
+      joint ? "joint" : baked ? "baked" : weighted ? "weighted" : null;
+    return translate(row.exact ? "exactScalar" : "numerical") + (reason ? " · " + translate(reason) : "");
   }
   function estimateNotice(summary) {
+    if (summary.phase?.backend === "matchgate-routing") {
+      return t("routeWarn", summary.phase.projected.toLocaleString(document.documentElement.lang));
+    }
+    const spinor = summary.estimated && summary.phase?.mode === "pfaffian";
     if (summary.normWarning) {
       const p = summary.totalProbability;
       const mass = p > 0 && Number.isFinite(p) ? p.toPrecision(8) : "2^(" + summary.logMass.toFixed(3) + ")";
-      return `Norm warning · Total probability was ${mass} before renormalization. Amplitudes may be inaccurate.`;
+      return (spinor ? t("spinorEstimate") + " · " : "") + t("normWarn", mass);
     }
-    if (summary.phase?.backend === "quartic") return "Spinor projection estimate · Normalized probabilities. Phase and probability may be inaccurate.";
+    if (spinor) return t("spinorWarn");
     if (summary.phase?.backend === "pair-symbolic") {
-      const count = summary.phase.approximatedSigns;
-      return `Bosonic Pair estimate · ${count.toLocaleString()} approximate sign interactions. Phase and magnitude may be far off.`;
+      return t("pairWarn", summary.phase.approximatedSigns.toLocaleString(document.documentElement.lang));
     }
-    const method = summary.phase?.tableFree ? "phase polynomial" : `${summary.active} active bits`;
-    return `Estimate · ${method} · ${summary.omitted} of ${summary.rotations} residual rotations omitted. Phase and probability may be inaccurate.`;
+    return t("omitted", summary.omitted, summary.rotations) + " · " + t("omittedWarn");
   }
   // Preserve the existing TSV columns for consumers of older exports.
   function exportPins(row) {
@@ -506,7 +539,7 @@ h q[23];
           const size = (magnitude ? 100 : 50) * Math.min(1,Math.abs(v));
           return `<i style="bottom:${magnitude ? 0 : v<0 ? 50-size : 50}%;height:${size}%"></i>`;
         }).join("");
-        const label = `Address ${x} · ${row[2]} · ${probabilityData(row[3]).label}`;
+        const label = `${t("address")} ${x} · ${row[2]} · ${probabilityData(row[3]).label}`;
         return `<button data-address="${x}" title="${label}" aria-label="${label}">${bars}<span>${shortAddress(x)}</span></button>`;
       }).join("")+'</div>';
   }
@@ -520,11 +553,14 @@ h q[23];
       for (const item of button.parentNode.children) item.setAttribute("aria-pressed", String(item === button));
       $("ampTable").hidden = display !== "table";
       $("ampPlot").hidden = display === "table";
-      $("ampTools").querySelector(".bar-key").innerHTML = display === "magnitude" ?
-        "<span>Magnitude |A|</span>" : "<span>Real</span><span>Imaginary</span>";
+      updateLegend();
       renderRows();
       view();
     };
+  }
+  function updateLegend() {
+    const labels = display === "magnitude" ? [t("magnitude") + " |A|"] : [t("real"), t("imaginary")];
+    $("ampTools").querySelector(".bar-key").innerHTML = labels.map(label => `<span>${label}</span>`).join("");
   }
   function renderRows() {
     if (!results && candidates.length && candidates.every(([x]) => partial.has(x))) {
@@ -543,11 +579,11 @@ h q[23];
     $("ampRows").innerHTML = rows.map(([x, bits, amp], i) => {
       const addr = shortAddress(x);
       const start = `<tr data-row="${i}">
-        <td><button class="address-btn" aria-label="Inspect address ${x}">${addr}</button></td>
+        <td><button class="address-btn" aria-label="${t("inspectX", x)}">${addr}</button></td>
         <td>${digits(bits)}</td>`;
       const done = partial.get(x);
       if (!results && !done) {
-        return start + `<td class="sum-link">A(${addr}) <span>${equations.has(x) ? "Equation" : "View sum"} ↗</span></td>
+        return start + `<td class="sum-link">A(${addr}) <span>${t(equations.has(x) ? "equation" : "viewSum")} ↗</span></td>
           <td class="sum-prob">|A(${addr})|²</td></tr>`;
       }
       const {label, log} = probabilityData((results?.full[i] ?? done.full[0])[3]);
@@ -568,7 +604,7 @@ h q[23];
     const values = partial.get(row[0])?.full[0] ?? row;
     const readout = oracleSession?.rows.get(row[0]);
     const text = cell.cellIndex >= 2 && readout ? oracleMethod(readout) + " " + values[cell.cellIndex] :
-      values[cell.cellIndex] ?? `Inspect A(${values[0]})`;
+      values[cell.cellIndex] ?? t("inspectX", values[0]);
     showTip(text.length > 680 ? text.slice(0, 335) + "…" + text.slice(-335) : text, event);
   };
   $("ampRows").onpointerleave = hideTip;
@@ -585,7 +621,7 @@ h q[23];
     // prepares its separate address lookup from the logical gates.
     compiled.poly = new engine.OutputPolynomial(n, hidden, power, data.terms);
     [n, depth, swaps, hidden, factors].forEach((n, i) => {
-      $(stats[i]).textContent = n.toLocaleString("en-US");
+      $(stats[i]).textContent = n.toLocaleString(document.documentElement.lang);
     });
     $("factorRows").innerHTML = data.listing.map(([i, factor]) =>
       `<tr><td>${i}</td><td>${signMarkup(factor)}</td></tr>`).join("");
@@ -616,25 +652,39 @@ h q[23];
       current === "positions" ? compiled?.listing.length : parts;
     setExportEnabled();
     $("inspect").disabled = !compiled;
-    $("scoreInfo").classList.toggle("norm-warning", Boolean(results?.summary.normWarning));
-    $("scoreInfo").hidden = !candidates?.length || Boolean(results && !results.summary.estimated &&
-      !results.summary.normWarning && !results.summary.candidateSource);
+    const summary = oracleSession?.summary;
+    const warning = summary?.estimated || summary?.normWarning;
+    const exactRoute = !warning && summary?.phase?.backend === "matchgate-routing";
+    const interrupted = candidates && !running && !results && !rankedCandidates;
+    $("scoreInfo").classList.toggle("norm-warning", Boolean(warning));
+    $("scoreInfo").hidden = !candidates?.length || !(warning || exactRoute || interrupted);
+    $("scoreText").textContent = [
+      exactRoute && t("routeExact"),
+      warning && estimateNotice(summary),
+      interrupted && (oracleSession?.error ? t("interrupted") : t("someComplete", partial.size, candidates.length)),
+    ].filter(Boolean).join(" · ");
+    $("ampHeading").textContent = t(summary?.estimated ? "estAmplitude" : "amplitude");
+    $("probabilityHeading").textContent = t(summary?.estimated ? "estProbability" : "probability");
     const empty = $("resultEmpty");
     empty.hidden = Boolean(hasResult);
-    if (!hasResult && !empty.classList.contains("error")) {
-      empty.textContent = current === "positions" && compiled ? "This polynomial has no stored factors." :
-        running ? compiled ? "Finding candidate addresses…" : "Building the polynomial…" :
-        "Run a circuit to see its results";
+    if (!hasResult) {
+      empty.textContent = lastError ? diagnostic(lastError) : current === "positions" && compiled ? t("noFactors") :
+        running ? t(compiled ? "finding" : "buildingPoly") : t("emptyResults");
     }
     const caption = $("caption");
-    if (current === "amps") caption.textContent = candidates && !results ?
-      (rankedCandidates ? "Highest probability first · Select a row to inspect its amplitude." :
-        "Candidate order · Results sort by probability when complete.") :
-      display === "table" ? "Bars scale to the largest magnitude and probability shown. Select a row to inspect." :
-      "Basis addresses · Select a bar to inspect its amplitude.";
-    if (current === "positions") caption.textContent = "The first 16 Walsh factors in storage order.";
-    if (current === "polynomial") caption.innerHTML =
-      '<span class="output-sign">z</span> &nbsp;Output signs &nbsp;&nbsp; <span class="hidden-sign">u</span> &nbsp;Hidden signs';
+    caption.parentElement.hidden = !hasResult;
+    if (current === "amps") {
+      const method = !warning && summary?.phase?.correctionDirections ? t("corrected") :
+        !warning && summary?.candidateSource ? t(summary.candidateSource === "spinor-search" ? "fastExact" : "blockExact") : "";
+      caption.textContent = !results && candidates && !rankedCandidates ? t("captionOrder") :
+        [method, t(display === "table" ? "captionTable" : "captionPlot")].filter(Boolean).join(" · ");
+      caption.title = caption.textContent;
+    } else if (current === "positions") {
+      caption.textContent = caption.title = t("captionFactors");
+    } else {
+      caption.innerHTML = `<span class="output-sign">z</span> ${t("outputSigns")} &nbsp; <span class="hidden-sign">u</span> ${t("hiddenSigns")}`;
+      caption.removeAttribute("title");
+    }
   }
 
   function selectTab(name) {
@@ -650,15 +700,23 @@ h q[23];
     button.onclick = () => selectTab(tabs[i]);
     button.onkeydown = event => {
       const dir = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-      if (!dir) return;
+      if (!dir && event.key !== "Home" && event.key !== "End") return;
       event.preventDefault();
-      const next = (i + dir + tabs.length) % tabs.length;
+      const next = dir ? (i + dir + tabs.length) % tabs.length : event.key === "Home" ? 0 : tabs.length - 1;
       selectTab(tabs[next]);
       controls[next].focus();
     };
   });
 
-  let clockTimer, started;
+  let clockTimer, started, lastError;
+  function labelRun() {
+    const label = t(running ? "stop" : "run");
+    run.setAttribute("aria-label", label);
+    run.title = label + (running ? " (Esc)" : mac ? " (⌘ Enter)" : " (Ctrl+Enter)");
+    $("runLabel").textContent = label;
+    $("shortRun").textContent = t(running ? "stop" : "runShort");
+    run.querySelector("kbd").textContent = running ? "Esc" : (mac ? "⌘ ↵" : "Ctrl ↵");
+  }
   function busy(active, elapsed = 0) {
     clearInterval(clockTimer);
     if (!active) $("ampProgress").hidden = true;
@@ -670,10 +728,8 @@ h q[23];
     }
     running = active;
     run.classList.toggle("stop", active);
-    run.title = active ? "Stop simulation (Esc)" : "Run simulation (Ctrl+Enter)";
+    labelRun();
     setIcon($("runIcon"), active ? "stop" : "play");
-    $("runLabel").textContent = active ? "Stop" : "Run simulation";
-    run.querySelector("kbd").textContent = active ? "Esc" : (mac ? "⌘ ↵" : "Ctrl ↵");
     $("results").setAttribute("aria-busy", String(active));
   }
   function invalidate() {
@@ -685,9 +741,7 @@ h q[23];
     $("probe").close();
     $("addressSum").textContent = "";
     $("equationText").textContent = "";
-    $("ampHeading").textContent = "Amplitude";
-    $("probabilityHeading").textContent = "Probability";
-    $("scoreText").textContent = "";
+    lastError = "";
     $("savePhase").disabled = false;
     hideTip();
     drawCircuit(null);
@@ -705,50 +759,32 @@ h q[23];
     ++fileRequest;
     if (compiled || oracleSession || $("resultEmpty").classList.contains("error")) invalidate();
     $("changed").hidden = source.value === initial;
-    message("Ready to run", "dirty");
+    message(() => t("ready"), "dirty");
   }
   source.oninput = () => { updateLines(); onEdit(); };
   basis.oninput = onEdit;
-  const candidateLabels = {
-    marginal: "u → z marginalization",
-    prefix: "sequential prefix mass",
-    analytic: "analytic F₂ polarity",
-  };
   function readCutwidthBits() {
-    const el = $("cutwidthBits");
-    if (!el) return 26;
-    const raw = Number(el.value.trim());
-    if (!Number.isFinite(raw)) return 26;
-    return Math.max(0, Math.trunc(raw));
+    const raw = $("cutwidthBits").valueAsNumber;
+    return Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 26;
   }
-  function syncOracleControls(syncBitsFromPreset = false) {
-    const mode = $("signalBits").value;
-    if (syncBitsFromPreset && /^\d+$/.test(mode) && $("cutwidthBits")) {
-      $("cutwidthBits").value = mode;
-    }
-    const estimates = $("allowEstimates");
-    estimates.disabled = mode === "phase";
-    if ($("candidateMode")) $("candidateMode").disabled = mode === "pfaffian" || mode === "pair";
-    if ($("cutwidthBits")) $("cutwidthBits").disabled = mode === "pair" || mode === "auto" || mode === "phase";
+  function syncOracleControls() {
+    const spinor = $("signalBits").value === "pfaffian";
+    $("matchgateField").hidden = $("matchgateRouting").disabled = !spinor;
+    $("spinorBudget").hidden = $("cutwidthBits").disabled = !spinor || $("matchgateRouting").checked;
+    setIcon($("engineIcon"), spinor ? "spinor" : "pair");
+    const hint = t(spinor ? "spinorHint" : "pairHint");
+    $("estimateHint").textContent = $("estimatesHelp").title = hint;
+    $("estimatesHelp").setAttribute("aria-label", t("estimates") + " · " + t("guide"));
   }
-  $("signalBits").onchange = () => {
-    syncOracleControls(true);
+  $("signalBits").onchange = $("matchgateRouting").onchange = () => {
+    syncOracleControls();
     onEdit();
   };
-  if ($("cutwidthBits")) {
-    $("cutwidthBits").oninput = () => {
-      const mode = $("signalBits").value;
-      if (/^\d+$/.test(mode)) $("signalBits").value = "bits";
-      onEdit();
-    };
-    $("cutwidthBits").onchange = () => {
-      $("cutwidthBits").value = String(readCutwidthBits());
-    };
-  }
-  $("signalBits").value = "pfaffian";
+  $("cutwidthBits").oninput = onEdit;
+  $("cutwidthBits").onchange = () => { $("cutwidthBits").value = String(readCutwidthBits()); };
+  $("signalBits").value = "pair";
+  $("matchgateRouting").checked = false;
   $("allowEstimates").checked = true;
-  syncOracleControls(false);
-  if ($("candidateMode")) $("candidateMode").onchange = onEdit;
   $("allowEstimates").onchange = onEdit;
   basis.onkeydown = event => {
     if (event.key === "Enter" && !running) { event.preventDefault(); build(); }
@@ -757,22 +793,16 @@ h q[23];
   function receive(data) {
     if (data.type === "phaseEquation") {
       $("savePhase").disabled = false;
-      if (data.error) notify(data.error, true);
+      if (data.error) notify(diagnostic(data.error), true);
       else download(`phase-${data.address}.txt`, data.text + "\n");
       return;
     } else if (data.type === "compiled") {
       showCompiled(data);
-      message("Polynomial ready · Preparing the Oracle…", "busy");
+      message(() => t("preparing"), "busy");
     } else if (data.type === "candidates") {
       candidates = data.words.map(x => [String(x), x.toString(2).padStart(compiled.stats.n, "0")]);
       renderRows();
-      $("ampHeading").textContent = data.summary.estimated ? "Est. amplitude" : "Amplitude";
-      $("probabilityHeading").textContent = data.summary.estimated ? "Est. probability" : "Probability";
-      $("scoreText").textContent = data.summary.estimated || data.summary.normWarning ? estimateNotice(data.summary) :
-        data.summary.phase?.correctionDirections ? "Bosonic Pair restored all projected signs. The search estimates which addresses to show." :
-        data.summary.candidateSource ? "Bosonic Pair estimates which addresses to show. It computes each amplitude and probability with exact blocks." :
-        "Reading amplitudes…";
-      message(`Reading ${candidates.length} amplitudes…`, "busy", duration(data.elapsed));
+      message(() => t("reading"), "busy", duration(data.elapsed));
     } else if (data.type === "equation") {
       if (!compiled) return;
       equations.set(String(data.address), data);
@@ -786,20 +816,19 @@ h q[23];
     } else if (data.type === "results") {
       busy(false);
       results = data;
-      if (data.summary.phase?.backend === "pair-symbolic") $("scoreText").textContent = estimateNotice(data.summary);
       rankedCandidates = null;
       partial.clear();
       renderRows();
       const n = data.short.length;
-      message(`Simulation complete · ${n} ${data.summary.estimated ? "estimate" : "candidate"}${n === 1 ? "" : "s"}`, "", duration(data.elapsed));
+      const countKey = data.summary.estimated ? "est" : "count";
+      message(() => t("completed") + " · " + t(countKey + (n === 1 ? "One" : "Many"), n), "", duration(data.elapsed));
       if ($("probe").open && probed !== null) readNumber(probed);
     } else if (data.type === "error") {
       busy(false);
-      message(data.message, "error");
+      lastError = data.message;
+      message(() => diagnostic(data.message), "error");
       $("resultEmpty").className = "empty error";
-      $("resultEmpty").textContent = data.message;
-      if (candidates) $("scoreText").textContent = "Calculation interrupted. Completed amplitudes and exact expressions are still available.";
-      else if (data.compiled && data.action === "build") selectTab("positions");
+      if (!candidates && data.compiled && data.action === "build") selectTab("positions");
     }
     view();
   }
@@ -813,7 +842,7 @@ h q[23];
     invalidate();
     busy(true);
     selectTab("amps");
-    message("Routing gates and building the polynomial…", "busy");
+    message(() => t("building"), "busy");
     try {
       ensureOracle().build();
     } catch (error) {
@@ -824,13 +853,12 @@ h q[23];
     if (compiled && candidates?.length) {
       stopOracle();
       busy(false);
-      $("scoreText").textContent = `${partial.size} of ${candidates.length} amplitudes complete. Select a row to inspect it.`;
-      message("Simulation stopped", "dirty");
+      message(() => t("stopped"), "dirty");
       view();
       return;
     }
     invalidate();
-    message("Simulation stopped", "dirty");
+    message(() => t("stopped"), "dirty");
   }
   run.onclick = () => running ? stop() : build();
 
@@ -870,23 +898,28 @@ h q[23];
   }
   function showEquation({summary, text}) {
     const {method} = summary;
-    $("equationInfo").textContent = summary.estimated || summary.normWarning ? estimateNotice(summary) :
-      summary.method === "basis" ? "Deterministic basis state · No hidden signs" :
-      summary.phase?.correctionDirections ? "Bosonic Pair · corrected projection · all sign interactions restored" :
-      summary.phase?.backend === "pair-exact" ? "Bosonic Pair · exact block evolution" :
-      method === "amplification" ?
-      `Verified amplitude amplification · target ${summary.marked} · ${summary.iterations} iteration(s) · ${summary.ancillas} restored workspace qubits` :
-      method === "grover" ?
-      `Grover · ${summary.data} data qubits · ${summary.ancillas} restored workspace qubits` +
-      (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] in |−⟩`) +
-      ` · ${summary.marked} marked · ${summary.iterations} iteration(s)` :
-      `Direct read · ${summary.pfaffian ? "spinor Pfaffian" + (summary.active ? ` (${summary.active} active bits)` : "") : summary.phase?.tableFree ? "phase polynomial" : summary.active + " active bits"} · all ${summary.rotations} residual rotations retained` +
-      (summary.weighted ? ` · ${summary.weighted} handled by complex ratios` : "") +
-      (summary.joint ? ` · ${summary.joint} handled by coherent summation` : "") +
-      (summary.baked ? ` · ${summary.baked} handled by Pauli-frame baking` : "") +
-      (summary.pfaffian ? ` · ${summary.pfaffian} handled by spinor Pfaffian` : "") +
-      (summary.candidateMode && candidateLabels[summary.candidateMode] ? ` · top 16 via ${candidateLabels[summary.candidateMode]}` : "");
-    $("equationText").textContent = text;
+    let info;
+    if (summary.estimated || summary.normWarning) info = estimateNotice(summary);
+    else if (method === "basis") info = t("basisMethod") + " · " + t("noSigns");
+    else if (summary.phase?.backend === "matchgate-routing") info = t("routeExact");
+    else if (summary.phase?.backend === "pair-exact") {
+      info = summary.phase.correctionDirections ? t("pairCorrected") + " · " + t("corrected") : t("pairExact");
+    } else if (method === "amplification") {
+      info = t("amplification") + " · " + t("ampDetail", summary.marked, summary.iterations, summary.ancillas);
+    } else if (method === "grover") {
+      info = "Grover · " + t("groverDetail", summary.data, summary.marked, summary.iterations, summary.ancillas) +
+        (summary.kickback === undefined ? "" : ` · q[${summary.kickback}] = |−⟩`);
+    } else {
+      const notes = [summary.phase?.tableFree ? t("phase") : t("active", summary.active), t("retained", summary.rotations)];
+      for (const key of ["weighted", "joint", "baked", "pfaffian"]) {
+        if (summary[key]) notes.push(t(key) + " × " + summary[key]);
+      }
+      info = notes.join(" · ");
+    }
+    $("equationInfo").textContent = info;
+    // Keep diagnostic prose in the translated note. The original equation
+    // and its engine annotations remain intact in the downloaded file.
+    $("equationText").textContent = summary.estimated || summary.normWarning ? text.split("\n", 1)[0] : text;
     $("savePhase").hidden = method !== "signal";
     $("equationText").scrollTop = 0;
     $("contracted").hidden = false;
@@ -926,15 +959,15 @@ h q[23];
   function showAnswer(row, error, exact, readout) {
     $("query").disabled = false;
     $("answer").className = error ? "error" : "";
-    if (error) { $("answer").textContent = error; return; }
+    if (error) { $("answer").textContent = diagnostic(error); return; }
     const [x, bits, amp, p] = row;
-    const algebra = exact ? `<dt>Exact amplitude (ω = exp(iπ/4))</dt>
+    const algebra = exact ? `<dt>${t("exactAmp")} (ω = exp(iπ/4))</dt>
       <dd>${exactAmplitude(exact)}</dd>
-      <dt>Exact probability</dt><dd>${exactForm([exact.whole, exact.root], ["", "√2"], 2 * exact.exponent)}</dd>` : "";
+      <dt>${t("exactProbability")}</dt><dd>${exactForm([exact.whole, exact.root], ["", "√2"], 2 * exact.exponent)}</dd>` : "";
     const estimated = readout?.summary.estimated;
-    const value = `<dt>${estimated ? "Est. amplitude" : "Amplitude"}</dt><dd>${amplitudeMarkup(amp)}</dd>
-      <dt>${estimated ? "Est. probability" : "Probability"}</dt><dd>${p}</dd>`;
-    $("answer").innerHTML = `<dl><dt>Address</dt><dd>${x}</dd><dt>Basis state</dt><dd>|${bits}⟩</dd>${value}${algebra}</dl>`;
+    const value = `<dt>${t(estimated ? "estAmplitude" : "amplitude")}</dt><dd>${amplitudeMarkup(amp)}</dd>
+      <dt>${t(estimated ? "estProbability" : "probability")}</dt><dd>${p}</dd>`;
+    $("answer").innerHTML = `<dl><dt>${t("address")}</dt><dd>${x}</dd><dt>${t("basis")}</dt><dd>|${bits}⟩</dd>${value}${algebra}</dl>`;
     if (readout) {
       const note = document.createElement("p");
       note.className = "path-note";
@@ -944,7 +977,7 @@ h q[23];
   }
   $("probeForm").onsubmit = e => { e.preventDefault(); askAddress(true); };
   $("saveSum").onclick = () => download(`amplitude-${probed}.txt`, $("addressSum").textContent + "\n");
-  $("saveEquation").onclick = () => download(`equation-${probed}.txt`, $("equationText").textContent + "\n");
+  $("saveEquation").onclick = () => download(`equation-${probed}.txt`, equations.get(String(probed)).text + "\n");
   $("savePhase").onclick = () => {
     $("savePhase").disabled = true;
     oracleSession.exportPhase(probed);
@@ -970,21 +1003,23 @@ h q[23];
     queryOracle(words, "candidates");
   }
   function ensureOracle() {
-    const mode = $("signalBits").value;
-    const bits = readCutwidthBits();
-    const candidateMode = $("candidateMode")?.value;
-    const maxBits = mode === "pair" || mode === "auto" || mode === "phase" || mode === "pfaffian" ? mode :
-      (mode === "bits" ? bits : Number(mode));
+    const maxBits = $("signalBits").value;
     return oracleSession ??= createAmplitudeOracle(engine, source.value,
-      engine.parseBasis(basis.value.trim()), updateOracle, receive,
-      {maxBits,
-        ...(mode === "pfaffian" ? {cutwidthBits: bits} : {}),
-        requireFull:mode === "phase" || !$("allowEstimates").checked,
-        ...(candidateMode && !$("candidateMode").disabled ? {candidateMode} : {})});
+      engine.parseBasis(basis.value.trim()), updateOracle, receive, {
+        maxBits, requireFull: !$("allowEstimates").checked,
+        ...(maxBits === "pfaffian" ? ($("matchgateRouting").checked ?
+          {matchgateRouting:true} : {cutwidthBits:readCutwidthBits()}) : {}),
+      });
   }
   function queryOracle(words, mode = "manual") {
     try {
-      if (!words.length || words.length > 16) throw Error("Choose 1 to 16 addresses.");
+      if (!words.length || words.length > 16) {
+        $("oracleBody").hidden = true;
+        $("oracleStatus").className = "error";
+        $("oracleStatus").textContent = t("countError");
+        oracleTargets = [];
+        return;
+      }
       const {n} = ensureOracle().circuit;
       const addresses = words.map(word => {
         const x = engine.parseBasis(word);
@@ -1000,7 +1035,7 @@ h q[23];
       oracleTargets = [];
       $("oracleBody").hidden = true;
       $("oracleStatus").className = "error";
-      $("oracleStatus").textContent = error.message;
+      $("oracleStatus").textContent = diagnostic(error.message);
     }
   }
   function oracleTableRows() {
@@ -1038,13 +1073,12 @@ h q[23];
     showProgress("probeProgress", $("probe").open && probed !== null &&
       !rows.has(String(probed)) && label, progress?.fraction);
     if (oracleTargets.length) {
-      const complete = count === 1 ? `A(${oracleTargets[0]})` : `${count} amplitudes`;
+      const complete = count === 1 ? `A(${oracleTargets[0]})` : t("ampCount", count);
       showProgress("oracleProgress", done ? complete : label, done ? 1 : progress?.fraction);
     }
     // Progress ticks must not rebuild the results table or disturb selection.
     if (progressOnly) return;
-    const stage = progress ? "Resolving amplitude…" :
-      session.building ? "Preparing the circuit…" : "Preparing the Oracle…";
+    const stage = t(progress ? "resolving" : session.building ? "prepareCircuit" : "preparing");
     if (!results && candidates) {
       let added = false;
       for (const [x] of candidates) {
@@ -1063,27 +1097,29 @@ h q[23];
     const ranked = done && oracleByProbability && count > 1;
     const {n, start} = session.circuit;
     $("oracleStatus").className = error ? "error" : "";
-    $("oracleStatus").textContent = error || (paused && !done ? "Stopped · " : "") +
-      count + " / " + oracleTargets.length + " addresses · " + (done ? "Oracle complete" : paused ? "Query to resume" : stage) +
-      (ranked ? " · Highest probability first" : "");
-    $("oracleMeta").textContent = `${n} qubits · input ${start}` +
+    $("oracleStatus").textContent = error ? diagnostic(error) : [
+      paused && !done && t("rowStopped"), t("addressCount", count, oracleTargets.length),
+      done ? t("oracleDone") : paused ? t("resume") : stage, ranked && t("highest"),
+    ].filter(Boolean).join(" · ");
+    $("oracleMeta").textContent = t("oracleInput", n, start) +
       (summary?.estimated || summary?.normWarning ? " · " + estimateNotice(summary) :
-        summary?.phase?.tableFree ? " · Phase polynomial · all rotations retained" : "");
+        summary?.phase?.backend === "matchgate-routing" ? " · " + t("routeExact") :
+        summary?.phase?.tableFree ? " · " + t("phase") + " · " + t("retained", summary.rotations) : "");
     $("oracleStop").hidden = !session.busy;
     $("oracleOrder").hidden = !done || count < 2;
-    $("oracleOrder").textContent = ranked ? "Use query order" : "Sort by probability";
+    $("oracleOrder").textContent = t(ranked ? "byQuery" : "byProbability");
     const exactRows = oracleTargets.some(x => rows.get(x)?.exact);
-    $("oracleHeading").textContent = summary?.estimated ? "Est. amplitude" : exactRows ? "Amplitude · exact" : "Amplitude";
-    $("oracleProbability").textContent = summary?.estimated ? "Est. probability" : "Probability";
+    $("oracleHeading").textContent = t(summary?.estimated ? "estAmplitude" : exactRows ? "exactAmp" : "amplitude");
+    $("oracleProbability").textContent = t(summary?.estimated ? "estProbability" : "probability");
     $("oracleProbability").setAttribute("aria-sort", ranked ? "descending" : "none");
     $("copyOracle").disabled = $("saveOracle").disabled = !count;
     const peak = Math.max(-Infinity,...oracleTargets.map(x=>rows.has(x) ? probabilityData(rows.get(x).full[3]).log : -Infinity))/2;
     $("oracleRows").innerHTML = oracleTableRows().map(([i, x]) => {
       const z = rows.get(x);
-      let text = error ? "Interrupted" : paused ? "Stopped" : current === x ? "Evaluating…" : "Queued";
+      let text = t(error ? "rowInterrupted" : paused ? "rowStopped" : current === x ? "evaluating" : "queued");
       if (z) {
         text = inlineBars(z.full[2],peak) + amplitudeMarkup(z.full[2]) + "<small>" + oracleMethod(z) + "</small>";
-        if (z.exact) text += "<small>Exact · " + exactAmplitude(z.exact) + "</small>";
+        if (z.exact) text += "<small>" + t("exact") + " · " + exactAmplitude(z.exact) + "</small>";
       }
       const probability = z ? probabilityData(z.full[3]).label : "—";
       return '<tr><td>' + i + '</td><td>' + x + '</td><td>' + text + '</td><td>' + probability + '</td></tr>';
@@ -1107,23 +1143,27 @@ h q[23];
   $("oracleForm").onsubmit = event => {
     event.preventDefault();
     const text = $("oracleTargets").value.trim();
-    queryOracle(text ? text.split(/[,\s]+/) : []);
+    queryOracle(text ? text.split(/[,，、\s]+/).filter(Boolean) : []);
   };
   $("saveOracle").onclick = () => {
     const lines = oracleTableRows().map(([j,x]) => {
       const z = oracleSession.rows.get(x);
-      const method = oracleMethod(z);
+      const method = oracleMethod(z, ArchLocale.english);
       return [j,x,method,z?.full[2],z?.full[3],...exportPins(z)].join("\t");
     });
     download("oracle.tsv", `Index\tAddress\tMethod\tAmplitude\tProbability\t` + pinColumns + "\n" + lines.join("\n") + "\n");
   };
 
   $("inspect").onclick = () => inspect();
-  $("help").onclick = () => $("guide").showModal();
-  $("basisHelp").onclick = () => {
+  function openGuide(note) {
     $("guide").showModal();
-    $("basis-note").scrollIntoView({block: "center"});
-  };
+    if (note) $(note).scrollIntoView({block: "center"});
+    else $("guide").querySelector(".modal-body").scrollTop = 0;
+  }
+  $("help").onclick = () => openGuide();
+  $("basisHelp").onclick = () => openGuide("basis-note");
+  $("estimatesHelp").onclick = () => openGuide($("signalBits").value === "pair" ? "pair-note" : "spinor-note");
+  $("matchgateHelp").onclick = () => openGuide("spinor-note");
   for (const button of document.querySelectorAll("[data-close]")) {
     button.onclick = () => button.closest("dialog").close();
   }
@@ -1148,7 +1188,7 @@ h q[23];
     $("filename").textContent = filename;
     $("filename").title = filename;
     $("changed").hidden = true;
-    document.title = filename + " · Arch · " + version;
+    updateTitle();
     updateLines();
     build();
   }
@@ -1165,13 +1205,49 @@ h q[23];
     menu.hidden = !open;
     examples.setAttribute("aria-expanded", String(open));
   }
-  presets.forEach(([name, n], i) => {
+  presets.forEach((_, i) => {
     const button = document.createElement("button");
-    button.innerHTML = `<span>${name}</span><small>${n} qubits</small>`;
     button.onclick = () => { toggleMenu(false); example(i); examples.focus(); };
     menu.append(button);
   });
+  function updateTitle() {
+    $("build").textContent = t("build", engine.build);
+    document.title = filename + " · Arch · " + t("product");
+  }
+  function refreshLanguage() {
+    hideTip();
+    $("toast").hidden = true;
+    updateTitle();
+    if (mac) {
+      for (const el of document.querySelectorAll("[data-tip]")) el.title = el.title.replace("Ctrl", "⌘");
+    }
+    syncOracleControls();
+    labelRun();
+    updateLegend();
+    updateStatus();
+    cursorMoved();
+    drawCircuit.refresh();
+    presets.forEach(([name, n], i) => {
+      menu.children[i].innerHTML = `<span>${t(name)}</span><small>${t("qubitCount", n)}</small>`;
+    });
+    if (candidates) renderRows();
+    if (oracleSession && oracleTargets.length) updateOracle(oracleSession);
+    view();
+  }
   examples.onclick = () => toggleMenu(menu.hidden);
+  examples.onkeydown = event => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    toggleMenu(true);
+    (event.key === "ArrowDown" ? menu.firstElementChild : menu.lastElementChild).focus();
+  };
+  menu.onkeydown = event => {
+    const index = [...menu.children].indexOf(document.activeElement);
+    const next = {ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: presets.length - 1};
+    if (!Object.hasOwn(next, event.key)) return;
+    event.preventDefault();
+    menu.children[(next[event.key] + presets.length) % presets.length].focus();
+  };
   document.addEventListener("pointerdown", event => {
     if (!event.target.closest(".example-wrap")) toggleMenu(false);
   });
@@ -1185,8 +1261,8 @@ h q[23];
       const bytes = await entry.arrayBuffer();
       const text = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
       if (version === fileRequest) load(text, entry.name);
-    } catch (error) {
-      notify(`Unable to read ${entry.name}. ${error.message}`, true);
+    } catch {
+      notify(t("readError", entry.name), true);
     }
   }
   $("open").onclick = () => file.click();
@@ -1249,9 +1325,9 @@ h q[23];
       hidden.select();
       let success = false;
       try { success = document.execCommand("copy"); } finally { hidden.remove(); }
-      if (!success) { notify("Clipboard unavailable. Use the download button to save the result.", true); return; }
+      if (!success) { notify(t("clipboardError"), true); return; }
     }
-    notify("Copied to clipboard");
+    notify(t("copied"));
   }
 
   const split = $("split");
@@ -1284,7 +1360,7 @@ h q[23];
       else if (running) stop();
       return;
     }
-    if (event.key === "?" && !event.target.matches("textarea,input")) $("guide").showModal();
+    if (event.key === "?" && !event.target.matches("textarea,input")) openGuide();
     if (!event.ctrlKey && !event.metaKey) return;
     const key = event.key.toLowerCase();
     if (!["s", "o", "enter"].includes(key)) return;
@@ -1293,5 +1369,6 @@ h q[23];
     else if (key === "o") file.click();
     else if (!running) build();
   };
+  refreshLanguage();
   example(0);
 })();

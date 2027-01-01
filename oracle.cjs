@@ -12,7 +12,9 @@ function query(reader, targets, json) {
     phase?.backend === "pair-exact" && phase.correctionDirections ? "Bosonic Pair (corrected projection)" :
     phase?.backend === "pair-exact" ? "Bosonic Pair (exact blocks)" :
     phase?.backend === "pair-symbolic" ? "Bosonic Pair (symbolic estimate)" :
-    phase?.backend === "quartic" ? "Spinor projection estimate" : phase?.backend === "pair" ? "Bosonic Pair estimate" : estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
+    phase?.backend === "matchgate-routing" ? (estimated ? "Matchgate routing estimate" : "Matchgate routing (exact)") :
+    estimated && phase?.mode === "pfaffian" ? "Spinor projection estimate" :
+    estimated ? `Estimate (${omitted} of ${rotations} residual rotations omitted)` :
     method === "signal" ? (phase ? (phase.mode === "pfaffian" ? "Spinor Pfaffian" : phase.mode === "polynomial" ? "Polynomial" : "Full sum") : "Direct") :
     method === "grover" ? "Verified Grover" : "Verified amplification";
   if (!json) {
@@ -50,7 +52,7 @@ async function main() {
       readout:{type:"boolean"}, raw:{type:"boolean"}, json:{type:"boolean"},
       equation:{type:"boolean"}, "max-bits":{type:"string"}, "cutwidth-bits":{type:"string"}, "require-full":{type:"boolean"},
       "bit-agnostic":{type:"boolean"}, pfaffian:{type:"boolean"}, auto:{type:"boolean"}, "candidate-mode":{type:"string"}, plan:{type:"boolean"}, history:{type:"string"},
-      help:{type:"boolean", short:"h"},
+      "matchgate-routing":{type:"boolean"}, help:{type:"boolean", short:"h"},
     },
     allowPositionals:true,
   });
@@ -61,6 +63,7 @@ async function main() {
       "  --history MASK   Inspect one full branch sign at one address (bit 0 selects row 1)\n" +
       "  Default          Spinor Pfaffian with normalized projection when needed\n" +
       "  --pfaffian       Force ring-routed Spinor Pfaffian contraction explicitly\n" +
+      "  --matchgate-routing  Polynomial Spinor evaluation with labeled phase estimates when needed\n" +
       "  --cutwidth-bits  Active cutwidth bit budget for Spinor Pfaffian (any nonnegative integer, default: 26)\n" +
       "  --auto           Polynomial Pauli conjugation (can return labeled estimates)\n" +
       "  --bit-agnostic   Phase (full sum) retains every rotation and can take exponential time\n" +
@@ -80,24 +83,28 @@ async function main() {
   if (readout && (values.raw || values.json)) throw Error("--raw and --json require amplitude evaluation.");
   if (values.raw) console.error("The Oracle now uses source gates directly. For historical pin estimates use prototype/reader.py --raw.");
   const bitAgnostic = !!values["bit-agnostic"];
+  const matchgateRouting = !!values["matchgate-routing"];
   const explicitAuto = !!values.auto;
   const hasMaxBits = values["max-bits"] !== undefined;
   const isEquationMode = Boolean(values.equation || values.plan || values.history !== undefined);
   if ([bitAgnostic, explicitAuto, !!values.pfaffian, hasMaxBits && !values.pfaffian].filter(Boolean).length > 1) {
     throw Error("Choose at most one of --pfaffian, --auto, --bit-agnostic or --max-bits.");
   }
-  const pfaffian = !!values.pfaffian;
+  if (matchgateRouting && (bitAgnostic || explicitAuto || hasMaxBits)) {
+    throw Error("--matchgate-routing is a Spinor option. Use it alone or with --pfaffian.");
+  }
+  const pfaffian = !!values.pfaffian || matchgateRouting;
   const maxBits = pfaffian ? "pfaffian" : explicitAuto ? "auto" : values["max-bits"] === "pair" ? "pair" :
     hasMaxBits ? Number(values["max-bits"]) : isEquationMode ? "auto" : "pfaffian";
   const cutwidthBits = values["cutwidth-bits"] !== undefined ? Number(values["cutwidth-bits"]) :
     (values.pfaffian && hasMaxBits ? Number(values["max-bits"]) : 26);
   const candidateMode = values["candidate-mode"];
-  const options = {start, maxBits, cutwidthBits, bitAgnostic, requireFull:!!values["require-full"],
+  const options = {start, maxBits, cutwidthBits, bitAgnostic, matchgateRouting, requireFull:!!values["require-full"],
     ...(candidateMode !== undefined ? {candidateMode} : {})};
   if (values.plan) {
     if (words.length > 1 || values.candidates) throw Error("--plan takes at most one address.");
     const x = words.length ? engine.parseBasis(words[0]) : 0n;
-    const {n, summary} = engine.oracleEquation(source, x, options);
+    const {n, summary} = matchgateRouting ? engine.oracleReader(source, options) : engine.oracleEquation(source, x, options);
     console.log(JSON.stringify({n, ...summary}, null, values.json ? 0 : 2));
     return;
   }

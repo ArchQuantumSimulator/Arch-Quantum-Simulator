@@ -2,11 +2,11 @@
 license: apache-2.0
 ---
 
-# Arch Quantum Simulator · Build 12
+# Arch Quantum Simulator · Build 14
 
 https://archquantumsimulator.github.io/Arch-Quantum-Simulator/
 
-Arch evaluates the entire $2^n$ state space at once with zero tree/branching, zero MPS, zero tensor contraction, and zero pruning.
+Arch can query individual amplitudes without constructing a full state vector. Bosonic Pair evaluates coefficients as factored symbolic expressions. It labels results as estimates when it approximates interactions between signs.
 
 Arch is an offline-capable OpenQASM 2.0 / 3.0 quantum circuit compiler, 1D periodic-ring router, symbolic Walsh–Hadamard polynomial inspector, and direct complex-amplitude Oracle that runs inside a single standalone browser file (**[Arch.html](Arch.html)**), as a static web app (**[index.html](index.html)**), or from Node.js (**[oracle.cjs](oracle.cjs)** / **[widv7.js](widv7.js)**) with zero external npm packages.
 
@@ -20,25 +20,28 @@ Arch is an offline-capable OpenQASM 2.0 / 3.0 quantum circuit compiler, 1D perio
 
 ## Highlights
 
-- **Spinor Pfaffian default Oracle (`omitted = 0`):** Routes arbitrary circuits onto a 1D periodic qubit ring and contracts amplitudes through a tiered exact + spinor pipeline:
+- **Bosonic Pair** is the default in the browser. It evaluates symbolic blocks and reuses the resulting expressions across addresses. **Allow estimates** starts on for fast candidate selection.
+- **Spinor** uses the Spinor Pfaffian reader. It routes circuits onto a periodic qubit ring and supports these methods.
   1. **Exact $n$-mode Thouless–Pfaffian ring contraction** for 1D periodic-ring matchgate, `fSWAP` ($\mathrm{SWAP}\cdot\mathrm{CZ}$), and $H$-dual transverse-field Ising (TFIM) circuits at 100+ qubits and 20+ cycles (`~10⁻¹⁵` precision).
   2. **RCM-routed coherent history merging & algebraic folding** up to a user-specifiable **`Bits`** cutwidth budget (allocating only the actual $2^{\text{active}}$ buffer required, up to the host JavaScript engine's `Float64Array` ceiling).
-  3. **Dynamic un-restored 1D ring routing + $2n$-mode Bosonic-Pair $(N+4)\to N$ Grassmann Schur Split-and-Merge Pfaffian contraction** with a $\phi = \pi/2$ loop-closing spinor holonomy gauge — keeping all gates (`omitted = 0`), unit physical-subspace norm, and linear runtime scaling out to 100+ qubits and 200+ cycles.
+  3. **Spinor projection** with one or two modes per qubit when estimates are enabled.
+  4. **Matchgate routing** for polynomial-time queries with up to one extra parity mode. The [accuracy checks](benchmarks/matchgate-routing.md) include both roundoff-level matches and large phase errors on deeper circuits.
 - **Zero-$2^k$-table lazy $\mathbb{F}_2$ parity (`AND + POPCNT`):** Replaces exponential $2^k$ branch-sign tables across anticommuting Pauli rotations with SWAR 32-bit / BigInt `AND + POPCNT` parities, flat Gray-code bytecode, single-scalar complex ratios, and Heisenberg Pauli-frame conjugation.
-- **Three polynomial-time Top-16 readout modes** (for polynomial / bounded-table modes): **Sequential prefix mass** (default), **Marginalize $u \to z$**, and **Analytic $\mathbb{F}_2$ polarity**.
-- **Single-file portability:** `node build.cjs` bundles `index.html`, `arch.css`, `logo.svg`, `fonts/*.woff2`, and all JavaScript workers into a single ~728 KB `Arch.html` file that runs offline directly from `file://`.
+- **Three Top-16 readout modes in the CLI and API** for polynomial and bounded-table calculations include **Sequential prefix mass** (default), **Marginalize $u \to z$**, and **Analytic $\mathbb{F}_2$ polarity**.
+- **Single-file portability:** `node build.cjs` bundles `index.html`, `arch.css`, `logo.svg`, `fonts/*.woff2`, and all JavaScript workers into a single `Arch.html` file that runs offline directly from `file://`.
 
 ---
 
 ## Quick start
 
-1. Extract the repository or ZIP to a local folder and open **[Arch.html](Arch.html)** in any modern desktop browser. The footer displays **Build 12**.
-2. Arch runs **Ring interference** on startup with **Spinor Pfaffian** selected by default. Choose **Examples → Bell pair** for a two-qubit check, or **Open QASM** (`Ctrl+O`) to load any `.qasm` file (drag-and-drop onto the window also works).
-3. Paste or edit OpenQASM 2.0 / 3.0 in the editor, set **Basis input**, adjust **Oracle mode** or **Bits** if desired, and click **Run simulation** (`Ctrl+Enter`).
-4. Click any row in **Amplitudes** (or the target icon above the table) to inspect its basis state, complex amplitude, probability, specialized Walsh sum, and contracted Oracle equation.
-5. Click **Oracle** beside the filename to query 1 to 16 explicit output addresses directly in any order without running a candidate search.
+1. Extract the repository or ZIP to a local folder and open **[Arch.html](Arch.html)** in any modern desktop browser. The footer displays **Build 14**.
+2. Arch opens the five-qubit **Interference chain** example with **Bosonic Pair** and **Allow estimates** selected. The globe menu switches between English, Simplified Chinese and Japanese. The page remembers your language when browser storage is available. Switching languages preserves the circuit and any active calculation.
+3. Choose **Examples** for another circuit or use the folder button (`Ctrl+O`) to open a local QASM file. You can also drag in a file or paste OpenQASM 2 or 3 into the editor.
+4. Choose the **Engine** and **Input state** under **Simulation settings**, then click **Run simulation** (`Ctrl+Enter`).
+5. Click an amplitude row or a bar to inspect its basis state, complex amplitude, probability and Walsh sum. The magnifier opens the inspector at a specific address.
+6. Choose **Amplitude oracle** in the top bar to query 1 to 16 output addresses directly. You can do this before running a candidate search.
 
-**Hosting the modular web edition.** Serve **[index.html](index.html)** from a static web root while keeping the relative paths to `widv7.js`, `circuit.js`, `simulator.js`, `amplitude-oracle.js`, `app.js`, `arch.css`, `logo.svg`, and `fonts/`. No backend, account, or API key is used; all simulation runs locally inside a Web Worker.
+**Hosting the modular web edition.** Serve **[index.html](index.html)** with its sibling scripts `widv7.js`, `circuit.js`, `simulator.js`, `amplitude-oracle.js`, `i18n.js` and `app.js`, plus `arch.css`, `logo.svg` and `fonts/`. Simulations run locally in a Web Worker.
 
 ---
 
@@ -85,13 +88,12 @@ $$
 
 | Control | Behavior |
 | --- | --- |
-| **Spinor Pfaffian** *(default)* | Retains every gate (`omitted = 0`). Uses exact $n$-mode periodic-ring Thouless–Pfaffian contraction on matchgate/`fSWAP`/TFIM rings, exact RCM-routed coherent history merging up to **Bits**, and dynamic 1D ring-routed $2n$-mode $(N+4)\to N$ Schur-Pfaffian contraction beyond **Bits**. Disables **Top 16** and **Allow estimates**. |
-| **Auto** | Table-free (`0`-bit) polynomial Pauli-frame folding, single-scalar complex ratios, and bounded Heisenberg Pauli baking. Can emit labeled estimates when **Allow estimates** is checked. |
-| **Phase (full sum)** | Retains all residual rotations in the binary phase sum without an active-bit cap (can take exponential time on deep non-Clifford cores). |
-| **Custom bits / `0..26 bits`** | Direct fast Walsh–Hadamard / coherent joint-phase coefficient tables capped at the specified bit width (`20` bits = 16 MiB, `26` bits = 1 GiB, `28` bits = 4 GiB). |
-| **Bits** | User-specifiable nonnegative integer bit budget (`26` by default). Controls the exact routed cutwidth ceiling in **Spinor Pfaffian** mode (set to `0` to force pure 0-table $2n\times 2n$ Schur-Pfaffian) or the table width in **Custom bits** mode. Memory is allocated lazily at $16 \times 2^{\text{active}}$ bytes only when a circuit closes within the budget. |
-| **Top 16** | Selects the polynomial-time candidate ranking strategy for `Auto` and table modes: **Sequential prefix mass** (default), **Marginalize $u \to z$**, or **Analytic $\mathbb{F}_2$ polarity**. |
-| **Allow estimates** | When checked (in `Auto` or table modes), rotations outside the active basis are replaced by their Clifford part and reported with an explicit omitted count and error bound. Clear to require exact retention of every rotation. |
+| **Bosonic Pair** *(default)* | Evaluates symbolic coefficients. **Allow estimates** changes only candidate selection. Turn it on for Spinor’s fast search strategy or off for the block’s own search. Amplitudes with approximate sign interactions carry an estimate label in either case. |
+| **Spinor** | Uses periodic-ring Pfaffian contraction or exact signal folding and merging. **Allow estimates** permits a labeled projection when exact contraction is unavailable. |
+| **Matchgate routing** | Optional under Spinor. Keeps queries and candidate selection on the Pfaffian path. **Allow estimates** permits phase approximations when the circuit cannot be converted exactly by this route. |
+| **Cutwidth (bits)** | Appears under Spinor with Matchgate routing off. Sets the bit budget for exact routed contraction. The default is 26 bits, which can use 1 GiB for active values. |
+
+The browser offers these two engines. The [CLI and Node.js API](#command-line) retain their existing defaults and additional modes.
 
 ### Result views
 
@@ -107,7 +109,7 @@ $$
 
 ## Included circuits & benchmarks
 
-The **Examples** menu provides six built-in presets, and **[examples/](examples/)** plus **[equations/100q/](equations/100q/)** provide larger standalone benchmarks:
+The **Examples** menu provides seven built-in presets, and **[examples/](examples/)** plus **[equations/100q/](equations/100q/)** provide larger standalone benchmarks:
 
 | File | Qubits | Source gates | Hidden signs | Structure & highlights |
 | --- | ---: | ---: | ---: | --- |
@@ -126,10 +128,10 @@ Arch separates **polynomial-time ring execution** (`omitted = 0` at arbitrary qu
 - **Machine-precision exact SV (`relL2 ≈ 0` to `3×10⁻¹⁴`):**
   - 1D periodic-ring matchgate, `fSWAP` ($\mathrm{SWAP}\cdot\mathrm{CZ}$), and $H$-dual TFIM circuits (`100+` qubits, `20+` cycles).
   - Verified Grover / amplitude amplification recurrences (`grover-48.qasm`) and adjoint mirror cancellations ($U^\dagger U$).
-  - Single-layer closed non-matchgate rings (`C4`–`C10` `CZ`/`Rzz` + `T` + `Rx/Ry`), $n$-qubit GHZ chains, trees, and universal 2-qubit circuits of arbitrary depth via the $(N+4)\to N$ Schur split-and-merge holonomy update.
+  - Bosonic Pair when all sign interactions are preserved, including corrected projections.
   - General multi-stride `Clifford + T` circuits whose RCM-routed active cutwidth fits within **Bits** (for example: `8q`–`20q` at full `20` cycles in `16 MiB`, and `48q` `stride-48.qasm` through **Cycle 5** in `25` active bits / `512 MiB`, plus `100q` `rcs_100q_20c.qasm` through **Cycle 4** in `12` active bits).
-- **Polynomial-time Schur-Pfaffian closure (beyond the `Bits` / RAM cutwidth ceiling):**
-  - When stacked 2D / multi-stride non-matchgate `CZ + T` loops exceed the host's cutwidth bit budget (e.g., `48q` Cycles 6–200+ or `100q` Cycles 5–20+ at default RAM limits), **Spinor Pfaffian** hands off to the dynamic ring-routed $2n \times 2n$ Schur-Pfaffian manifold. It retains all gates (`omitted = 0`), preserves physical-subspace unit normalization ($\sum_x |A(x)|^2 \approx 1$), and scales linearly in cycle count (`~0.5 s` at 20c, `~2.5 s` at 100c on 48q), providing a single-Pfaffian spinor projection rather than the `#P`-hard full-sum statevector (see [equations/100q/accuracy.md](equations/100q/accuracy.md) and [equations/100q/phase.md](equations/100q/phase.md) for full derivations and Cycle 0–20 verification scripts).
+- **Bosonic Pair** labels results with remaining approximate signs as estimates with either checkbox setting. The [statevector comparison](benchmarks/bosonic-pair-sv/README.md) covers 12 cycles through 28 wires and all 48 wires through cycle 5. Results for the full 48-wire, 12-cycle circuit are estimates.
+- **Spinor projection** returns labeled estimates when an exact contraction is unavailable and **Allow estimates** is enabled. If a circuit mixes parity, Spinor can encode each qubit with two fermionic modes. Candidate search and direct queries use the same projected state. The projection can introduce large phase and probability errors, even when all gates are retained.
 
 ---
 
@@ -160,14 +162,21 @@ $$
 - **Zero-$2^k$ sign tables:** Branch parities $g_j \cdot L_{j-1} \pmod 2$ are evaluated lazily via bitwise `AND + POPCNT`, compiled to flat typed-array Gray-code bytecode or baked through the Heisenberg Pauli frame when merged operator counts remain bounded.
 - **RCM-routed `jointPhaseFrame`:** Histories at cut $j$ whose prefix XOR difference $v = L \oplus L'$ satisfies $v \wedge T = 0$ and $g_k \cdot v = 0$ for all $k > j$ have identical future continuations and are summed coherently in place. Arch evaluates chronological, wire-partner, and Reverse Cuthill–McKee (RCM) topological schedules on the `CX` coupling graph and selects the minimum active bit width up to **Bits**.
 
-### 3. Periodic-ring Thouless–Pfaffian & $(N+4)\to N$ Schur Split-and-Merge
+### 3. Periodic-ring Thouless–Pfaffian and symbolic Bosonic Pair blocks
 
 - **$n$-mode periodic-ring Pfaffian (`pfaffianRingProgram`):** Auto-detects 1D nearest-neighbor + wrap-around $(n-1, 0)$ matchgate, `fSWAP`, and $H$-dual TFIM circuits, fuses gates per bond, and evaluates exact amplitudes and prefix marginals from $2n \times 2n$ Majorana covariance determinants in $O(m n^2 + n^3)$ time.
 - **Dynamic 1D ring routing (`routeRingDynamic`):** Schedules arbitrary 2-qubit interactions onto nearest-neighbor ring slots without end-of-block `restore()` `SWAP` bursts, tracking live physical ring positions `site[q]` directly to readout.
-- **$2n$-mode Bosonic-Pair $(N+4)\to N$ Schur Split-and-Merge (`bosonicPairPfaffianProgram`):** Encodes each physical wire $p$ in an adjacent fermion pair $(2p, 2p+1)$ with $|0\rangle_p = |00\rangle$ and $|1\rangle_p = |11\rangle$:
-  - Every 1-qubit gate (`H`, `T`, `S`, `SX`, `Rx`, `Ry`, `Rz`) is an exact adjacent matchgate on $(2p, 2p+1)$.
-  - Every routing `SWAP` is an exact $O(n)$ pair permutation $(2a, 2a+1) \leftrightarrow (2b, 2b+1)$ with exchange sign $(-1)^{2\times 2} = +1$.
-  - Diagonal 2-qubit ring gates (`CZ`, `Rzz`, `CP`, `CRz`, and `CX`/`CY` via Hadamard conjugation) temporarily split the active modes into a pre-allocated $(2n+4)\times(2n+4)$ skew-symmetric workspace, couple the fresh slots with $\lambda = \sqrt{m_A m_B - m_{AB}}$ (switching the $SL(2)$ cross-chord gauge from $\phi = 0$ on tree bonds to $\phi = \pi/2$ on loop-closing bonds), and immediately contract back to $2n \times 2n$ via two sparse $O(n^2)$ Grassmann Schur complements before reading out amplitudes via `complexPfaffian`.
+- **Matchgate routing (`matchgateProgram`)** first checks for native matchgates, including alternate wire orders. It then uses a parity partner to encode logical word $x$ as $(x,\mathrm{parity}(x))$. The pairing matrix and pending controlled phases occupy quadratic space. The route accounts for the extra sign on $|11\rangle$ from each fermionic swap.
+  - The reader fixes an output bit as soon as its dependencies are ready. It retains independent fourth moments where a block closes at that order, with up to four live data wires and the parity partner. Elsewhere, a general phase may need a projection. The reader uses conditional phase averages from Pfaffians. For sign strings it also fits a rotation between two linear combinations of Majorana modes and uses it when the local overlap improves.
+  - `summary.phase.projected` counts phase projections. A nonzero count marks the result as estimated, with no general error bound. High local overlap does not guarantee accurate final amplitudes. Once a result depends on earlier output bits, candidate search uses the same conditional updates as direct queries. Candidate lists can miss peaks.
+  - For $m$ decomposed gates and $n$ wires, one query takes at most $O((m+n)n^3)$ arithmetic operations after scheduling. Phase projections can require cubic work. The current state and saved state before the first output use $O(n^2)$ numeric memory, plus the input and schedule. Routing avoids cutwidth tables and streaming over histories.
+- **Two-mode Spinor projection (`pairedSpinorProjection`)** encodes each qubit as $|00\rangle$ or $|11\rangle$ so that single-qubit gates preserve fermion parity. It approximates interactions between pairs and reads amplitudes from Pfaffians. Normalization sums over up to 18 active output bits and uses stratified samples for larger projections. Fixed bits retain their reference values in both cases.
+- **Bosonic Pair (`symbolicPairBlocks`)** moves terminal permutations and phases to readout. It combines commuting rotations that agree on reachable inputs, preserving the global phase. The reader binds output signs on demand and never sorts, prunes or renormalizes amplitude coefficients.
+  - Compact products use linear substitutions of pending signs. The reader chooses an order from their binary ranks, then mixes pairs of values in place. Other products use Walsh characters. A rotation updates $F(u)$ to $\cos(\theta/2) F(u) + i^{k-1}\sin(\theta/2)(-1)^{x\cdot u} F(u\oplus z)$.
+  - When the primary projection loses sign interactions, the reader can restore them by coupling Walsh moments of the residual directions. It inverts the moments only at the requested character. The [benchmark notes](benchmarks/bosonic-pair-sv/README.md) explain the cost. A product can use quadratic workspace in the factor count, up to 4 GiB of complex values. Dense projections can double in size per independent direction within that budget.
+  - For wider products the reader prioritizes interactions by rotation strength and preserves each rotation’s own sign so it stays unitary. `summary.phase.approximatedSigns` counts remaining changes. A nonzero count sets `estimated: true`. When available, `summary.errorBound` bounds the state 2-norm error from sign changes, excluding floating-point rounding. A null bound means the reader has no useful guarantee. `read.evaluationGroup(x)` identifies addresses that can reuse the last projected calculation.
+  - With `requireFull: false`, the **Allow estimates** search uses Spinor’s prefix search and peak refinement on a separate 256-term approximation. These weights affect candidate selection only. Bosonic Pair does not call the Spinor reader.
+  - With `requireFull: true`, the reader ranks compact products with up to 12 independent address parities exhaustively. For larger products it ranks addresses within a set of shifts. Both searches can miss peaks. Direct and selected addresses use the same symbolic amplitude calculation in both settings.
 
 ---
 
@@ -219,7 +228,15 @@ Keep exact multiples of $\pi$ symbolic (e.g. `rz(-pi/4)`, `cp(3*pi/8)`) when you
 node oracle.cjs examples/bell-minus.qasm 3 0 1 2
 node oracle.cjs examples/stride-48.qasm --candidates
 
-# Specify any nonnegative cutwidth bit budget for Spinor Pfaffian (0 = pure 2n×2n Schur-Pfaffian, 28 = 4 GiB, etc.)
+# Bosonic Pair with fast candidate selection
+node oracle.cjs quantum_supremacy_48q_12c.qasm --max-bits pair --candidates
+
+# Spinor with Matchgate routing
+node oracle.cjs quantum_supremacy_48q_12c.qasm --matchgate-routing --plan
+node oracle.cjs quantum_supremacy_48q_12c.qasm --matchgate-routing --candidates
+node oracle.cjs quantum_supremacy_48q_12c.qasm --matchgate-routing 0 1 2
+
+# Specify a nonnegative cutwidth bit budget for Spinor Pfaffian (0 = table-free)
 node oracle.cjs examples/stride-48.qasm --cutwidth-bits 28 --candidates
 node oracle.cjs examples/stride-48.qasm --cutwidth-bits 0 0 1 2
 
@@ -252,6 +269,9 @@ const spinor = wid.oracleReader(source, {
 const top16 = spinor.candidates(16);
 console.log("Top address:", top16[0], "Amplitude:", spinor(top16[0]), "Prob:", spinor.score(top16[0]));
 
+const routed = wid.oracleReader(source, {maxBits: "pfaffian", matchgateRouting: true});
+console.log(routed.summary.estimated, routed.summary.phase?.projected, routed(0n));
+
 // Table-free polynomial reader with selectable Top-16 readout ("prefix" | "marginal" | "analytic")
 const polyReader = wid.oracleReader(source, {
   maxBits: "auto",
@@ -279,6 +299,8 @@ node build.cjs
 node tests/oracle.cjs
 node tests/algebra.cjs
 node tests/bench-oracle.cjs
+node --test tests/bosonic-pair.cjs
+node --test tests/spinor-projection.cjs
 node equations/100q/check_oracle.cjs
 ```
 
@@ -287,6 +309,10 @@ node equations/100q/check_oracle.cjs
 | `node build.cjs` | Bundles `index.html`, `arch.css`, `logo.svg`, `fonts/*.woff2`, and scripts into standalone `Arch.html` |
 | `node tests/oracle.cjs` | Direct Oracle, complex ratios, joint phases, all 3 Top-16 modes, periodic-ring & Spinor Pfaffian, and CLI checks |
 | `node tests/algebra.cjs` | Exact phase polynomial, cyclotomic $\mathbb{Z}[\omega]$ reductions, Grover recurrence, and 16-candidate equation checks |
+| `node --test tests/bosonic-pair.cjs` | CZ ring, GHZ, independent blocks, Mixed preset, symbolic coefficients, statevector checks and both candidate searches on the 48-qubit circuit |
+| `node --test tests/spinor-projection.cjs` | Spinor estimate selection, normalization with idle wires and SWAPs, and 48-qubit candidate and oracle agreement |
+| `node tests/matchgate-routing.cjs` | Matchgate signs, conditional probabilities, parity encoding, phase projections and 48-qubit state-vector samples |
+| `node --expose-gc benchmarks/matchgate-routing.cjs` | Runtime and memory on the 48-qubit circuit. See [the benchmark](benchmarks/matchgate-routing.md) for reference checks. |
 | `node tests/bench-oracle.cjs` | Preparation, 16-address binding, and 1,000,000-read throughput benchmark (8, 155, and 702 qubits) |
 | `node equations/100q/check_oracle.cjs` | 100-qubit, 20-cycle audit against archived equations and contracted reference sums |
 | `node build-kernel.cjs` | Rebuilds optional WebAssembly algebra kernel (`kernel.js`) from `kernel.cpp` using `clang++` |
@@ -299,8 +325,8 @@ node equations/100q/check_oracle.cjs
 | Symptom | Resolution |
 | --- | --- |
 | Browser shows blank page or raw HTML | Extract the archive first and open `Arch.html` directly, or serve `index.html` with all sibling assets and `fonts/` reachable. |
-| Large `Bits` value throws `RangeError` in `Custom bits` mode | Your browser or Node runtime reached its physical `Float64Array` allocation ceiling. Switch **Oracle mode** to **Spinor Pfaffian** (which automatically falls back to the $2n\times 2n$ Schur-Pfaffian engine when a circuit exceeds RAM) or lower **Bits**. |
-| Result shows **Estimate** | Only occurs in `Auto` or bounded numeric table modes when **Allow estimates** is checked. Switch to **Spinor Pfaffian** for `omitted = 0`, increase **Bits**, or clear **Allow estimates**. |
+| Spinor reports that routing needs phase estimates | Enable **Allow estimates** to permit phase projections. Changing cutwidth has no effect on Matchgate routing. |
+| Result shows **Estimate** | Spinor can approximate phases or interactions. In **Bosonic Pair**, some sign interactions are approximate and **Allow estimates** changes only the candidate search. |
 | Address or basis input rejected | Check that the value is in $0 \dots 2^n - 1$ and prefix binary strings with `0b` (`0b101`, not `101`). |
 
 ---

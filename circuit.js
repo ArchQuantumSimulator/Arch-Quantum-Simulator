@@ -1,6 +1,6 @@
 // The circuit graphic renders a viewport of the actual schedule. A long
 // circuit can scroll without creating an SVG element for every gate.
-function createCircuitViewer(element, onTip, onHide, setIcon) {
+function createCircuitViewer(element, onTip, onHide, setIcon, t) {
   "use strict";
   const get = id => document.getElementById(id);
   const viewport = get("diagramScroll"), svg = get("diagram"), space = get("diagramSpace");
@@ -9,10 +9,10 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
   const dialog = get("circuitDialog"), home = element.parentElement;
   const labels = {sdg: "S†", tdg: "T†", sxdg: "SX†", cu1: "U1", crz: "RZ", cp: "P", cy: "Y"};
   const palette = {
-    blue: ["#164c3c", "#51edba", "#e4fff5"],
-    cyan: ["#203f43", "#8ddae0", "#ddfaff"],
-    mint: ["#1d302a", "#55d1a8", "#cbe0d9"],
-    swap: ["#3b3324", "#e7bd76", "#ffe4b0"],
+    gate: ["var(--gate)", "var(--mint)", "var(--ink)"],
+    control: ["var(--control)", "var(--cyan)", "var(--cyan)"],
+    phase: ["var(--phase)", "var(--phase-edge)", "var(--phase-text)"],
+    swap: ["var(--panel)", "var(--swap)", "var(--text)"],
   };
   let mode = "routed", model = null, zoom = 1, frame = 0;
   let visits = [], geometry = null;
@@ -20,10 +20,10 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
   function recolor(name) {
     if (name.endsWith("swap")) return palette.swap;
     if (["t", "tdg", "s", "sdg", "p", "u1", "cp", "cu1", "ry", "rz", "crz", "rx", "rzz"].includes(name)) {
-      return palette.mint;
+      return palette.phase;
     }
-    if (name.startsWith("c")) return palette.cyan;
-    return palette.blue;
+    if (name.startsWith("c")) return palette.control;
+    return palette.gate;
   }
 
   function firstColumn(gates, column) {
@@ -69,8 +69,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     const end = Math.min(depth, (ox + vw - start) / col);
     const bottom = Math.min(n, (oy + vh - top) / row);
     const first = Math.floor(x) + 1, last = Math.ceil(end);
-    range.style.width = (7 + 2 * String(depth).length) + "ch";
-    range.textContent = `Layers ${first}–${last}`;
+    range.textContent = t("layers", first, last);
     map.setAttribute("aria-valuetext", range.textContent);
     map.setAttribute("aria-valuenow", first);
     map.setAttribute("aria-valuemax", Math.floor((viewport.scrollWidth - vw + left - start) / col) + 1);
@@ -89,9 +88,9 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         const buf = img.data;
         const bw = Math.max(1, Math.floor(dx)), bh = Math.max(1, Math.floor(dy));
         for (const [layer, , sites, , logical] of gates) {
-          const r = logical === null ? 0xe7 : 0x58;
-          const g = logical === null ? 0xbd : 0xcc;
-          const b = logical === null ? 0x76 : 0xa5;
+          const r = logical === null ? 0x92 : 0x48;
+          const g = logical === null ? 0xbd : 0xe5;
+          const b = logical === null ? 0xbd : 0xb1;
           const px0 = Math.min(width - 1, Math.max(0, Math.floor(layer * dx)));
           const px1 = Math.min(width, px0 + bw);
           for (const site of sites) {
@@ -108,7 +107,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         ctx.putImageData(img, 0, 0);
       } else {
         for (const [layer, , sites, , logical] of gates) {
-          ctx.fillStyle = logical === null ? "#e7bd76" : "#58cca5";
+          ctx.fillStyle = logical === null ? "#92bdbd" : "#48e5b1";
           for (const site of sites) {
             ctx.fillRect(Math.floor(layer * dx), Math.floor(site * dy),
               Math.max(1, Math.floor(dx)), Math.max(1, Math.floor(dy)));
@@ -156,13 +155,13 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     const n = model.stats.n;
     const vw = viewport.clientWidth, vh = viewport.clientHeight;
     const compact = vw < 550;
-    const left = (compact ? 48 : 92) + Math.max(0, String(n - 1).length - 2) * 8;
-    const right = compact ? 15 : 25;
+    const left = (compact ? 48 : 98) + Math.max(0, String(n - 1).length - 2) * 8;
+    const right = compact ? 18 : 32;
     const minCol = compact && depth <= 10 ? 30 : 42;
-    const row = Math.max(32, Math.min(dialog.open ? 84 : 55, (vh - 18) / n)) * zoom;
+    const row = Math.max(32, Math.min(dialog.open ? 84 : 62, (vh - 28) / n)) * zoom;
     const col = Math.max(minCol, Math.min(132, (vw - left - right) / Math.max(1, depth))) * zoom;
     const width = Math.max(vw, Math.ceil(left + Math.max(1, depth) * col + right));
-    const height = Math.max(vh, Math.ceil(n * row + 16));
+    const height = Math.max(vh, Math.ceil(n * row + 24));
     const start = left + (width - left - right - depth * col) / 2;
     const y0 = (height - n * row) / 2 + row / 2;
     space.style.width = width + "px";
@@ -172,9 +171,9 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     geometry = overview.hidden ? null : {left, start, top: y0 - row / 2, col, row, vw, vh, ox, oy};
     if (geometry) drawOverview(geometry);
     const entryLayer = Math.max(0, Math.round((ox + left - start) / col));
-    const radius = Math.max(7, Math.min(17 * zoom, row * .375, col * .38));
+    const radius = Math.max(7, Math.min(18 * zoom, row * .36, col * .38));
     const font = Math.max(9, Math.min(15 * zoom, radius * 1.04));
-    const pen = Math.min(2, Math.max(1.4, radius * .115));
+    const pen = Math.min(2, Math.max(1.45, radius * .114));
     const first = Math.max(0, Math.floor((oy - y0) / row));
     const last = Math.min(n - 1, Math.ceil((oy + vh - y0) / row));
     const y = q => Math.round((y0 + q * row - oy) * 2) / 2;
@@ -183,21 +182,21 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
 
     for (let q = first; q <= last; ++q) {
       const cy = y(q);
-      wires += `<path d="M${left} ${cy}H${xEnd}" stroke="#425851" stroke-width="1.25"/>`;
-      if (xEnd <= vw) wires += `<circle cx="${xEnd}" cy="${cy}" r="2.5" fill="#5b907e"/>`;
+      wires += `<path d="M${left} ${cy}H${xEnd}" stroke="var(--wire)" stroke-width="1.2"/>`;
+      if (xEnd <= vw) wires += `<circle cx="${xEnd}" cy="${cy}" r="2.7" fill="var(--endpoint)"/>`;
       const moved = mode === "routed" && entryLayer > 0;
       const logical = moved ? occupant(q, entryLayer) : q;
-      labelsSvg += `<text x="${compact ? 10 : 19}" y="${cy}" fill="#aad7c8" font-size="${compact ? 11 : 13}">q${logical}</text>`;
+      labelsSvg += `<text x="${compact ? 12 : 24}" y="${cy}" fill="var(--text)" font-size="${compact ? 13 : 15}">q<tspan dy="3.5" font-size="${compact ? 10 : 12}">${logical}</tspan></text>`;
       if (!compact && moved) {
-        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="12" fill="#86b3a4">s${q}</text>`;
+        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="12" fill="var(--medium)">s${q}</text>`;
       } else if (!compact) {
         const value = model.start[n - 1 - q];
-        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="13.5" fill="${value === "1" ? "#54d8ac" : "#86b3a4"}">|${value}⟩</text>`;
+        labelsSvg += `<text x="${left - 36}" y="${cy}" font-size="14" fill="${value === "1" ? "var(--mint)" : "var(--muted)"}">|${value}⟩</text>`;
       }
     }
 
     function gate(name, sites, pos, index, wrap, routing) {
-      const [fill, color, fg] = name === "swap" && !routing ? palette.cyan : recolor(name);
+      const [fill, color, fg] = name === "swap" && !routing ? palette.control : recolor(name);
       const x = Math.round(pos * 2) / 2;
       const min = Math.min(...sites), max = Math.max(...sites);
       const size = radius * 2, target = sites.at(-1);
@@ -211,7 +210,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
       function cross(q, diagonal) {
         const cy = y(q), s = radius * (diagonal ? .46 : .49);
         if (diagonal) {
-          return line(`M${x-s} ${cy-s}l${2*s} ${2*s}M${x+s} ${cy-s}l${-2*s} ${2*s}`, color, pen + .45);
+          return line(`M${x-s} ${cy-s}l${2*s} ${2*s}M${x+s} ${cy-s}l${-2*s} ${2*s}`, color, pen + .3);
         }
         return `<circle cx="${x}" cy="${cy}" r="${radius * .79}" stroke="${color}" fill="${fill}" stroke-width="${pen}"/>` +
           line(`M${x-s} ${cy}h${2*s}M${x} ${cy-s}v${2*s}`);
@@ -220,9 +219,9 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         const cy = y(q);
         const boxWidth = Math.min(col * .88, Math.max(size, (label.length * .61 + .68) * font));
         const textSize = Math.min(font, (boxWidth - 4) / (label.length * .61));
-        return `<rect x="${x-boxWidth/2}" y="${cy-radius}" width="${boxWidth}" height="${size}" rx="${radius*.35}"
-           stroke="${color}" stroke-width="1.4" fill="${fill}"/>
-           <text x="${x}" y="${cy + .6}" font-size="${textSize}" text-anchor="middle" fill="${fg}" stroke="${fg}" stroke-width=".45">${label}</text>`;
+        return `<rect x="${x-boxWidth/2}" y="${cy-radius}" width="${boxWidth}" height="${size}" rx="${radius*.36}"
+           stroke="${color}" stroke-width="1.15" fill="${fill}"/>
+           <text x="${x}" y="${cy + .6}" font-size="${textSize}" text-anchor="middle" fill="${fg}" stroke="${fg}" stroke-width=".55">${label}</text>`;
       }
       if (wrap) {
         // The last and first sites touch on the ring. Only the two
@@ -234,7 +233,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
         }
       } else if (min !== max) {
         const link = `M${x} ${y(min)}V${y(max)}`;
-        parts.push(line(link, "#111b18", pen + 3), line(link, color));
+        parts.push(line(link, "var(--canvas)", pen + 3), line(link, color));
       }
       if (name === "swap" || name === "cswap") {
         if (sites.length === 3) parts.push(dot(sites[0]));
@@ -272,8 +271,8 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     svg.style.top = oy + "px";
     svg.setAttribute("width", vw);
     svg.setAttribute("height", vh);
-    svg.setAttribute("aria-label", `${mode} circuit with ${n} qubits and ${depth} layers`);
-    svg.innerHTML = `<g dominant-baseline="central">${wires}${symbols}${ox ? `<rect width="${left}" height="${vh}" fill="#101a17"/>` : ""}${labelsSvg}</g>`;
+    svg.setAttribute("aria-label", t("diagramLabel", t(mode), n, depth));
+    svg.innerHTML = `<g dominant-baseline="central">${wires}${symbols}${ox ? `<rect width="${left}" height="${vh}" fill="var(--canvas)"/>` : ""}${labelsSvg}</g>`;
   }
 
   function redraw() {
@@ -301,7 +300,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
   get("zoomLevel").onclick = () => changeZoom(1);
   function updateExpanded(open) {
     const button = get("expand");
-    button.title = open ? "Restore circuit" : "Expand circuit";
+    button.title = t(open ? "restore" : "expand");
     button.setAttribute("aria-label", button.title);
     setIcon(button, open ? "collapse" : "expand");
     redraw();
@@ -325,12 +324,12 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
     if (!group || !model) { onHide(); return; }
     const [layer, op, sites, angle, logical] = model[mode].gates[Number(group.dataset.gate)];
     const routing = logical === null;
-    const name = routing ? "Routing SWAP" : op.toUpperCase() + (angle ? `(${angle})` : "");
+    const name = routing ? t("routing") : op.toUpperCase() + (angle ? `(${angle})` : "");
     const qubits = routing ? sites.map(q => occupant(q, layer)) : logical ?? sites;
     const args = qubits.map(q => `q[${q}]`).join(routing ? " ↔ " : ", ");
-    const location = mode === "logical" ? `Column ${layer + 1}` :
-      `Ring layer ${layer + 1} · ${sites.length === 1 ? "Site" : "Sites"} ${sites.join(", ")}` +
-      (group.hasAttribute("data-wrap") ? " · Wrap edge" : "");
+    const location = mode === "logical" ? t("column", layer + 1) :
+      t("layer", layer + 1) + " · " + t(sites.length === 1 ? "site" : "sites", sites.join(", ")) +
+      (group.hasAttribute("data-wrap") ? " · " + t("wrap") : "");
     onTip(`${name} ${args}\n${location}`, event);
   }
   svg.addEventListener("pointermove", showGate);
@@ -338,7 +337,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
   svg.addEventListener("pointerleave", onHide);
   viewport.addEventListener("scroll", () => { onHide(); redraw(); }, {passive: true});
   new ResizeObserver(redraw).observe(viewport);
-  return data => {
+  function setCircuit(data) {
     model = data;
     visits = model ? indexMoves(model) : [];
     geometry = null;
@@ -352,5 +351,7 @@ function createCircuitViewer(element, onTip, onHide, setIcon) {
       svg.setAttribute("width", "0");
       svg.setAttribute("height", "0");
     } else redraw();
-  };
+  }
+  setCircuit.refresh = () => updateExpanded(dialog.open);
+  return setCircuit;
 }

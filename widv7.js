@@ -6589,7 +6589,7 @@ function createWidV7(kernelFactory) {
           }
         }
         let coupledFitsDense = false;
-        if (coupled) {
+        if (coupled && coupled.width <= 30) {
           try {
             new Float64Array(2 * (2 ** coupled.width));
             coupledFitsDense = true;
@@ -6611,7 +6611,10 @@ function createWidV7(kernelFactory) {
         }
         if (maxBits > 0) {
           const basePolyBudget = 4n * BigInt(Math.max(16, pending.length)) * BigInt(Math.max(16, group.ops.length));
-          const bitBudget = bit(maxBits);
+          // No phase graph can visit more than m * 2^m vertices. A large
+          // user ceiling shouldn't itself require a giant BigInt.
+          const m = group.ops.length;
+          const bitBudget = bit(Math.min(maxBits,m + bitLength(BigInt(m))));
           const polyBudget = bitBudget > basePolyBudget ? bitBudget : basePolyBudget;
           if (group._maxFailedPolyBudget === undefined || polyBudget > group._maxFailedPolyBudget) {
             let polyOmitted = false;
@@ -6772,10 +6775,9 @@ function createWidV7(kernelFactory) {
   // Spinor / Thouless-Pfaffian Periodic-Ring Engine
   // - Exact mode (auto-detected on 1D periodic-ring matchgate / fSWAP / H-dual
   //   TFIM circuits): exact O(m * n^2 + n^3) complex amplitudes to ~1e-15.
-  // - Forced mode (maxBits === "pfaffian"): routes ANY OpenQASM circuit onto
-  //   the 1D nearest-neighbor ring (`routeRing` / `_layers`) and contracts all
-  //   gates through an (n+1)-mode parity-homogenized Thouless spinor manifold
-  //   in O(G_routed * n^2 + n^3) polynomial time with omitted = 0.
+  // - Forced mode (maxBits === "pfaffian"): try exact ring and signal
+  //   contractions first. With estimates enabled, project onto a spinor
+  //   using either one or two fermionic modes per qubit.
   // =========================================================================
   function complexPfaffian(Mre, Mim, N, limitK = N, inPlace = false) {
     if (N === 0 || limitK === 0) return [1, 0, 0];
@@ -6866,11 +6868,21 @@ function createWidV7(kernelFactory) {
     const d = b[0] * b[0] + b[1] * b[1];
     return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d];
   }
-  function mgSqrtC(z) {
-    const r = Math.hypot(z[0], z[1]);
+  // Projection pivots depend on tiny differences in complex magnitudes.
+  // Use the same arithmetic in the browser and the command-line reader.
+  function mgMagnitude(x, y) {
+    const a = Math.abs(x), b = Math.abs(y), hi = Math.max(a, b);
+    if (!hi) return hi;
+    const t = Math.min(a, b) / hi;
+    return hi * Math.sqrt(1 + t*t);
+  }
+  function mgSqrtC([x, y]) {
+    const r = mgMagnitude(x, y);
     if (!r) return [0, 0];
-    const th = 0.5 * Math.atan2(z[1], z[0]), sr = Math.sqrt(r);
-    return [sr * Math.cos(th), sr * Math.sin(th)];
+    // Compute the larger component first to avoid cancellation near an axis.
+    const t = Math.sqrt(0.5 * (r + Math.abs(x)));
+    return x >= 0 ? [t, y / (2*t)] :
+      [Math.abs(y) / (2*t), y < 0 || Object.is(y,-0) ? -t : t];
   }
 
   function mgMul2(A, B) {
@@ -7297,7 +7309,7 @@ function createWidV7(kernelFactory) {
     };
   }
 
-  function compileMatchgateRing(n, gates, allowInteracting = false) {
+  function compileMatchgateRing(n, gates, allowInteracting = false, includeClifford = false) {
     if (n < 2) return null;
     const angles = new Map(), rawOps = [];
     let hasNonClifford = false;
@@ -7315,7 +7327,7 @@ function createWidV7(kernelFactory) {
       }
       rawOps.push([op, qs, t]);
     }
-    if (!hasNonClifford) return null;
+    if (!hasNonClifford && !includeClifford) return null;
     return tryFuseRingMatchgates(n, rawOps, false, allowInteracting) ||
            tryFuseRingMatchgates(n, rawOps, true, allowInteracting) ||
            (allowInteracting ? tryFuseRoutedParityChain(n, rawOps) : null);
@@ -7586,7 +7598,7 @@ function createWidV7(kernelFactory) {
   // Move terminal basis permutations and phases to readout. A gate may
   // cross later gates on disjoint wires. Store the forward phase and both
   // directions of the permutation so candidates and queries stay consistent.
-  function pairProgram({n, gates, start}, estimateCandidates) {
+  function factorReadout(n,gates) {
     const mixed = new Uint8Array(n), suffix = [], core = [];
     const ops = [..._decompose(gates)].filter(([op]) => op !== "id" && op !== "barrier");
     let permutes = false;
@@ -7635,10 +7647,6 @@ function createWidV7(kernelFactory) {
       }
       return scored(phaseValue(phaseMul(z,complex(...phase))));
     }
-    const program = symbolicPairBlocks(n,core,start,finish,estimateCandidates);
-    const summary = Object.freeze({...program.summary,rotations:ops.length,
-      ...(estimateCandidates ? {candidateSource:"spinor-search"} : {})});
-    if (!permutes) return {...program,summary};
     function internal(x) {
       for (let j=suffix.length-1; j>=0; --j) {
         const gate = suffix[j];
@@ -7646,6 +7654,15 @@ function createWidV7(kernelFactory) {
       }
       return x;
     }
+    return {core,finish,internal,external,permutes,rotations:ops.length};
+  }
+
+  function pairProgram({n, gates, start}, estimateCandidates) {
+    const {core,finish,internal,external,permutes,rotations} = factorReadout(n,gates);
+    const program = symbolicPairBlocks(n,core,start,finish,estimateCandidates);
+    const summary = Object.freeze({...program.summary,rotations,
+      ...(estimateCandidates ? {candidateSource:"spinor-search"} : {})});
+    if (!permutes) return {...program,summary};
     return {
       summary,
       evaluationGroup:x => program.evaluationGroup(internal(x)),
@@ -8760,14 +8777,13 @@ function createWidV7(kernelFactory) {
     return top;
   }
 
-  // Experimental projection, deliberately excluded from the Bosonic Pair reader.
-  // 2n-Mode Bosonic-Pair Ring-Routed Thouless-Pfaffian Engine (`bosonicPairPfaffianProgram`):
-  // Encodes each qubit q in an adjacent fermion pair (2q, 2q+1): |0>_q = |00>, |1>_q = |11>.
-  // - All 1-qubit gates (H, T, S, Rx, Ry, Rz, SX, X, Y, Z) are 100% exact adjacent matchgates on (2q, 2q+1).
-  // - All routing SWAPs from `routeRingDynamic` are 100% exact O(n) bosonic-pair permutations (2a,2a+1) <-> (2b,2b+1).
-  // - Diagonal 2-qubit ring gates (CZ, Rzz, CP, CRz) couple pairs via in-place (N+4) -> N Grassmann Schur split-and-merge.
-  // - The projected state and its sampled normalization are approximate.
-  function bosonicPairPfaffianProgram(n, routedGates, start, at, site, finish) {
+  // Spinor's general projection encodes |0> as |00> and |1> as |11>.
+  // Single-qubit gates now preserve fermion parity, even when they mix
+  // logical parity. Projecting interactions between pairs is approximate.
+  // This path is independent of the symbolic Bosonic Pair reader.
+  function pairedSpinorProjection(n, routing, start) {
+    const {at, site} = routing;
+    const routedGates = routing.stream ?? routing.routedGates;
     const N = 2 * n;
     const r = new Uint8Array(N);
     for (let q = 0; q < n; ++q) {
@@ -8961,8 +8977,8 @@ function createWidV7(kernelFactory) {
 
       const x00Old = [row0R[b0], row0I[b0]], x01Old = [row0R[b1], row0I[b1]];
       const x10Old = [row1R[b0], row1I[b0]], x11Old = [row1R[b1], row1I[b1]];
-      const xNorm = Math.hypot(x00Old[0], x00Old[1]) + Math.hypot(x01Old[0], x01Old[1]) +
-                    Math.hypot(x10Old[0], x10Old[1]) + Math.hypot(x11Old[0], x11Old[1]);
+      const xNorm = mgMagnitude(x00Old[0], x00Old[1]) + mgMagnitude(x01Old[0], x01Old[1]) +
+                    mgMagnitude(x10Old[0], x10Old[1]) + mgMagnitude(x11Old[0], x11Old[1]);
 
       let extE = 0;
       for (let j = 0; j < N; ++j) {
@@ -9011,13 +9027,13 @@ function createWidV7(kernelFactory) {
         const x10 = [row1R[b0], row1I[b0]], x11 = [row1R[b1], row1I[b1]];
         const detX = mgSubC(mgMulC(x00, x11), mgMulC(x01, x10));
         const diffDet = mgSubC(detX, mgSubC(mgMulC(taNew, tbNew), mgMulC(mAB, pfOld)));
-        if (Math.hypot(diffDet[0], diffDet[1]) > 1e-15) {
+        if (mgMagnitude(diffDet[0], diffDet[1]) > 1e-15) {
           const damp = extE < 1e-12 ? 1 : 1 / Math.sqrt(1 + 0.25 * extE);
           const trX = mgAddC(x00, x11);
           const sDisc = mgSqrtC(mgSubC(mgMulC(trX, trX), [4 * diffDet[0], 4 * diffDet[1]]));
           const r1 = [0.5 * (-trX[0] + sDisc[0]), 0.5 * (-trX[1] + sDisc[1])];
           const r2 = [0.5 * (-trX[0] - sDisc[0]), 0.5 * (-trX[1] - sDisc[1])];
-          const mu = Math.hypot(r1[0], r1[1]) <= Math.hypot(r2[0], r2[1]) ? r1 : r2;
+          const mu = mgMagnitude(r1[0], r1[1]) <= mgMagnitude(r2[0], r2[1]) ? r1 : r2;
           row0R[b0] = x00[0] + mu[0] * damp; row0I[b0] = x00[1] + mu[1] * damp;
           row1R[b1] = x11[0] + mu[0] * damp; row1I[b1] = x11[1] + mu[1] * damp;
         }
@@ -9141,7 +9157,7 @@ function createWidV7(kernelFactory) {
 
     // Full untruncated 1-qubit unitary M = [[m00, m01], [m10, m11]] on physical wire q (adjacent pair a=2q, b=2q+1):
     function applyUnitary1(q, Mat) {
-      if (Math.hypot(Mat[1][0], Mat[1][1]) < 1e-13 && Math.hypot(Mat[2][0], Mat[2][1]) < 1e-13) {
+      if (mgMagnitude(Mat[1][0], Mat[1][1]) < 1e-13 && mgMagnitude(Mat[2][0], Mat[2][1]) < 1e-13) {
         applyDiag1(q, Mat[0], Mat[3]);
         return;
       }
@@ -9160,7 +9176,7 @@ function createWidV7(kernelFactory) {
       getRow(b, row2R, row2I, offR2r, offR2i);
       const tau = [row1R[b], row1I[b]];
       const g0 = mgAddC(e00, mgMulC(e01, tau)), g1 = mgAddC(e10, mgMulC(e11, tau));
-      const mag0 = Math.hypot(g0[0], g0[1]), mag1 = Math.hypot(g1[0], g1[1]);
+      const mag0 = mgMagnitude(g0[0], g0[1]), mag1 = mgMagnitude(g1[0], g1[1]);
 
       const branch0 = mag0 >= mag1;
       if (branch0 && mag0 < 1e-300) { alphaRe = 0; alphaIm = 0; alphaExp = 0; return; }
@@ -9336,17 +9352,33 @@ function createWidV7(kernelFactory) {
       );
     }
 
+    // A flip includes both modes of a wire in the Pfaffian. If either
+    // row is zero, that bit is fixed. Sampling it would dilute the mass
+    // estimate, particularly when the circuit has many idle wires.
+    function hasCoupling(m) {
+      for (let j = m*N; j < (m+1)*N; ++j) if (Tre[j] || Tim[j]) return true;
+      return false;
+    }
+    let refWord = 0n, activeMask = 0n;
+    for (let q = 0; q < n; ++q) {
+      const m = 2 * ringSlot[site[q]];
+      if (r[m]) refWord |= bit(q);
+      if (hasCoupling(m) && hasCoupling(m+1)) activeMask |= bit(q);
+    }
+    const activeBits = bitCount(activeMask);
+    const fixedWord = refWord & ~activeMask;
     const fastScalarCache = new Map();
     let normSamples = 0, normSpread = null;
     let norm = {totalProbability:null, normWarning:false};
-    if (!alphaRe && !alphaIm) throw new RangeError("Bosonic Pair lost the state norm.");
-    if (n <= 18) {
-      // Sum the full projected state, not the Top 16. Scale powers of two
-      // separately so very small raw amplitudes do not underflow.
-      let peak = -Infinity, sum = 0;
-      for (let x=0; x<2**n; ++x) {
-        const z = rawPfaffianScalar(BigInt(x));
-        const m = Math.hypot(z.real,z.imag);
+    const refL2 = 2 * (Math.log2(mgMagnitude(alphaRe, alphaIm)) + alphaExp);
+    if (!Number.isFinite(refL2)) throw new RangeError("Cannot normalize the projected Spinor state.");
+    if (activeBits <= 18) {
+      // Start with the reference amplitude and visit every other possible
+      // flip mask once. Keep the scale separate to avoid underflow.
+      let peak = refL2, sum = 1;
+      for (let flip = activeMask; flip; flip = (flip - 1n) & activeMask) {
+        const z = rawPfaffianScalar(refWord ^ flip);
+        const m = mgMagnitude(z.real,z.imag);
         if (!m) continue;
         const logP = 2*(Math.log2(m)+(z.exponent || 0));
         if (logP > peak) {
@@ -9355,14 +9387,14 @@ function createWidV7(kernelFactory) {
         }
         sum += 2**(logP-peak);
       }
-      norm = pairNorm(peak+Math.log2(sum));
+      const logMass = peak + Math.log2(sum);
+      if (!Number.isFinite(logMass)) throw new RangeError("Cannot normalize the projected Spinor state.");
+      norm = pairNorm(logMass);
       const shift = -norm.logMass/2, whole = Math.floor(shift);
       const factor = 2**(shift-whole);
       alphaRe *= factor; alphaIm *= factor; alphaExp += whole;
       normAlpha();
     } else {
-      const alphaMag0 = Math.hypot(alphaRe, alphaIm);
-      const refL2 = alphaMag0 > 0 ? 2 * (Math.log2(alphaMag0) + alphaExp) : -Infinity;
       let hadamardDetLog2 = 0;
       for (let m = 0; m < N; ++m) {
         const mN = m * N;
@@ -9371,7 +9403,7 @@ function createWidV7(kernelFactory) {
         if (rn > 0) hadamardDetLog2 += 0.5 * Math.log2(1 + rn);
       }
       const thoulessMaxLog2 = refL2 + hadamardDetLog2;
-      const limit = n > 512 ? 3 : n > 128 ? 8 : 8192;
+      const limit = activeBits > 512 ? 3 : activeBits > 128 ? 8 : 8192;
       // Use reproducible offsets and directions for stratified samples.
       let seed = 0x74ac95d1;
       function nextWord() {
@@ -9383,28 +9415,30 @@ function createWidV7(kernelFactory) {
       function address() {
         let x = 0n;
         for (let q = 0; q < n; q += 32) x = (x << 32n) | nextWord();
-        return BigInt.asUintN(n,x);
+        return x & activeMask;
       }
-      // Each batch spans a random affine subspace. The low bits form an
+      // Each batch spans a random affine subspace. The lowest active bits form an
       // identity matrix, ensuring distinct words within a batch. Balancing
       // linear parities reduces noise on states with parity constraints.
-      const batch = n <= 128 ? 256 : 1;
+      const batch = activeBits <= 128 ? 256 : 1;
+      const pivots = [..._bits(activeMask)].slice(0, Math.log2(batch));
+      const pivotMask = pivots.reduce((a,b) => a | b, 0n);
       const directions = [];
       let offset, maxL2 = -Infinity;
       const l2s = [], rawSamples = [];
       for (let s = 0; s < limit; ++s) {
         const j = s % batch;
         if (!j) {
-          offset = address();
-          for (let b=0; (1<<b)<batch; ++b) {
-            directions[b] = (address() & ~BigInt(batch-1)) | bit(b);
+          offset = fixedWord | address();
+          for (let b=0; b<pivots.length; ++b) {
+            directions[b] = (address() & ~pivotMask) | pivots[b];
           }
         }
         let x = offset;
         for (let b=0; (1<<b)<=j; ++b) if (j & (1<<b)) x ^= directions[b];
         const z = rawPfaffianScalar(x);
-        if (n > 128) rawSamples.push([x, z]);
-        const m = Math.hypot(Number(z.real), Number(z.imag));
+        if (activeBits > 128) rawSamples.push([x, z]);
+        const m = mgMagnitude(z.real, z.imag);
         if (m > 0) {
           const l2 = 2 * (Math.log2(m) + (z.exponent || 0));
           l2s.push(l2);
@@ -9422,31 +9456,23 @@ function createWidV7(kernelFactory) {
           if (normSpread < 0.05) break;
         }
       }
-      let corrFl = 0, corrRem = 1;
       const rawEstLog2 = Number.isFinite(maxL2)
-        ? n + maxL2 + Math.log2(l2s.reduce((acc, l2) => acc + 2 ** (l2 - maxL2), 0) / normSamples)
+        ? activeBits + maxL2 + Math.log2(l2s.reduce((acc, l2) => acc + 2 ** (l2 - maxL2), 0) / normSamples)
         : refL2;
       const totalLog2 = Math.min(thoulessMaxLog2, Math.max(rawEstLog2, maxL2, refL2));
-      if (!Number.isFinite(totalLog2)) throw new RangeError("Cannot estimate Bosonic Pair normalization.");
+      if (!Number.isFinite(totalLog2)) throw new RangeError("Cannot normalize the projected Spinor state.");
       norm.estimatedLogMass = totalLog2;
-      if (Number.isFinite(totalLog2)) {
-        const corrLog2 = -0.5 * totalLog2;
-        if (Math.abs(corrLog2) > 1e-6) {
-          corrFl = Math.floor(corrLog2);
-          corrRem = 2 ** (corrLog2 - corrFl);
-          alphaRe *= corrRem; alphaIm *= corrRem; alphaExp += corrFl; normAlpha();
-        }
-      }
-      if (n > 128) {
-        for (const [x, z] of rawSamples) {
-          fastScalarCache.set(x, phaseScalar(Number(z.real) * corrRem, Number(z.imag) * corrRem, (z.exponent || 0) + corrFl));
-        }
+      const corrLog2 = -0.5 * totalLog2, corrFl = Math.floor(corrLog2);
+      const corrRem = 2 ** (corrLog2 - corrFl);
+      alphaRe *= corrRem; alphaIm *= corrRem; alphaExp += corrFl; normAlpha();
+      for (const [x, z] of rawSamples) {
+        fastScalarCache.set(x, phaseScalar(z.real * corrRem, z.imag * corrRem, (z.exponent || 0) + corrFl));
       }
     }
 
     function value(address) {
       const cached = fastScalarCache.get(address);
-      return finish(address, cached ?? rawPfaffianScalar(address));
+      return scored(phaseValue(cached ?? rawPfaffianScalar(address)));
     }
 
     // Top-16 search using approximate bosonic-pair expectations & Pfaffian climb:
@@ -9455,12 +9481,10 @@ function createWidV7(kernelFactory) {
       if (n > 128) {
         // High-qubit (129..10000+q) 48-mode Block-Pfaffian Schur-Subspace solver:
         // Compare the reference word with cached calibration samples.
-        let refWord = 0n;
         const rowE = new Float64Array(n);
         for (let q = 0; q < n; ++q) {
           const p = site ? site[q] : q, s = ringSlot[p];
           const m = 2 * s + 1, mN = m * N;
-          if (r[m]) refWord |= bit(q);
           let e = 0;
           for (let j = 0; j < N; ++j) {
             const vr = Tre[mN + j], vi = Tim[mN + j];
@@ -9618,7 +9642,7 @@ function createWidV7(kernelFactory) {
       for (let col = 0; col < N; ++col) {
         let piv = col, best = 0;
         for (let row = col; row < N; ++row) {
-          const m = Math.hypot(augRe[row * W2 + col], augIm[row * W2 + col]);
+          const m = mgMagnitude(augRe[row * W2 + col], augIm[row * W2 + col]);
           if (m > best) { best = m; piv = row; }
         }
         if (piv !== col) {
@@ -9646,11 +9670,10 @@ function createWidV7(kernelFactory) {
       }
       // Probability p1[q] that logical qubit q (at physical ring site p = site[q]) is 1:
       const pOne = new Float64Array(n);
-      let refWord = 0n, modalWord = 0n;
+      let modalWord = 0n;
       for (let q = 0; q < n; ++q) {
         const p = site ? site[q] : q;
         const m = 2 * ringSlot[p] + 1;
-        if (r[m]) refWord |= bit(q);
         const kDiag = augRe[m * W2 + (N + m)]; // <b_m b_m†> = P(unexcited from r[m])
         pOne[q] = r[m] ? kDiag : (1 - kDiag);
         if (pOne[q] > 0.5) modalWord |= bit(q);
@@ -9701,7 +9724,7 @@ function createWidV7(kernelFactory) {
 
     const workEst = BigInt(gateSteps) * BigInt(N);
     const phaseInfo = Object.freeze({
-      mode: "pfaffian", backend:"pair", normSamples, normSpread, rotations: gateSteps, fixed: 0, core: N, depth: 0,
+      mode: "pfaffian", backend:"spinor-paired", normSamples, normSpread, rotations: gateSteps, fixed: n-activeBits, core: N, depth: 0,
       liveRank: 0, work: String(workEst), tableFree: true, pfaffian: gateSteps,
     });
     const summary = Object.freeze({
@@ -9776,10 +9799,565 @@ function createWidV7(kernelFactory) {
     return order;
   }
 
+  function matchgateSummary(state, n, rotations, count, bonds, swaps = 0, projected = 0, extra = {}) {
+    // A two-mode update touches at most a square matrix. A diagonal
+    // update or an adjacent mode exchange touches only rows and columns.
+    const modes = state.summary.rank;
+    const m = BigInt(modes);
+    const work = m * (m*m*BigInt(projected) + m*BigInt(bonds) + BigInt(count-bonds));
+    const phase = Object.freeze({...state.summary.phase,backend:"matchgate-routing",
+      rotations,pfaffian:count,steps:count,bonds,swaps,projected,modes,work:String(work),...extra});
+    return Object.freeze({...state.summary,phase,rank:n,rotations,pfaffian:count,
+      estimated:projected>0,errorBound:projected ? null : 0});
+  }
+
+  // Each output depends on the union of its operands' input cones.
+  // Prefer an order that brings in fewer fresh wires before each pin.
+  function matchgateReadoutOrder(n,ops) {
+    const cones = Array.from({length:n},(_,q) => bit(q));
+    for (const [,qs] of ops) if (qs.length===2) {
+      const [a,b] = qs;
+      cones[a] = cones[b] = cones[a] | cones[b];
+    }
+    const order = [], remaining = new Set(cones.keys());
+    let seen = 0n;
+    while (remaining.size) {
+      let choice, best = n+1;
+      for (const q of remaining) {
+        const cost = bitCount(cones[q] & ~seen);
+        if (cost < best) { choice = q; best = cost; }
+        if (!cost) break;
+      }
+      seen |= cones[choice];
+      order.push(choice);
+      remaining.delete(choice);
+    }
+    // Scheduling choices never commute operations on the same wire.
+    const core = [], previous = [], last = new Int32Array(n).fill(-1);
+    const done = new Uint8Array(ops.length), live = new Set(), sizes = [];
+    ops.forEach(([,qs],i) => {
+      previous.push(qs.map(q => last[q]));
+      for (const q of qs) last[q] = i;
+    });
+    let peakLive = 0;
+    for (const q of order) {
+      const stack = [last[q]], begin = core.length;
+      while (stack.length) {
+        const i = stack.at(-1);
+        if (i<0 || done[i]) { stack.pop(); continue; }
+        const j = previous[i].find(j => j>=0 && !done[j]);
+        if (j !== undefined) { stack.push(j); continue; }
+        stack.pop();
+        done[i] = 1;
+        core.push(ops[i]);
+        for (const x of ops[i][1]) live.add(x);
+      }
+      live.add(q);
+      core.push(["pin",[q]]);
+      peakLive = Math.max(peakLive,live.size);
+      for (let k=begin; k<core.length; ++k) sizes.push(live.size);
+      live.delete(q);
+    }
+    // A two-mode rotation can require the next even order. Four is
+    // closed while at most five physical modes (including parity) are
+    // live. Only retain those moments if a pin will absorb them before
+    // the next wider block starts.
+    const closed = new Uint8Array(core.length);
+    let canClose = true;
+    for (let i=core.length-1; i>=0; --i) {
+      canClose = sizes[i] <= 3 || (sizes[i] === 4 && canClose);
+      closed[i] = Number(canClose);
+    }
+    return {core,closed,peakLive};
+  }
+
+  function routeMatchgates(circuit) {
+    const {n,gates} = circuit;
+    const readout = factorReadout(n,gates);
+    const schedule = matchgateReadoutOrder(n,readout.core);
+    const prefix = {};
+    const run = (x,progress) => routedSpinor(circuit,readout,schedule,prefix,x,progress);
+    // The positions needing phase projection depend only on the graph.
+    // A pin's value changes angles, never the set of live neighbors.
+    const first = run(0n);
+    if (!first.summary.estimated && !first.summary.phase.quartets) {
+      // A purely Gaussian conversion can answer every address directly.
+      const search = run(null);
+      if (!search.summary.estimated) return search;
+    }
+    const resolved = new Map([[0n,first.value(0n)]]);
+    function value(x,progress) {
+      return resolved.get(x) ?? run(x,progress).value(x,progress);
+    }
+    // A pin can change the next phase projection. Unconditioned peaks
+    // can therefore be zero after readout. Follow the heavier child and
+    // save the sibling prefix for the next search, in log probability.
+    // Each pass completes one distinct address. No state tree is stored.
+    function candidates(k) {
+      resolved.clear();
+      const ranked = [], pending = [{depth:0,word:0n,log:0}];
+      while (pending.length && ranked.length<k) {
+        let best = 0;
+        for (let i=1; i<pending.length; ++i) if (pending[i].log>pending[best].log) best=i;
+        const [seed] = pending.splice(best,1);
+        let {word,log} = seed;
+        let depth = 0;
+        const state = run((q,distribution) => {
+          const mask = bit(q);
+          if (++depth<=seed.depth) return Number(Boolean(word & mask));
+          const p = distribution(), v = Number(p>0.5);
+          const other = v ? 1-p : p;
+          if (other>0) pending.push({depth,word:v ? word : word|mask,log:log+Math.log(other)});
+          log += Math.log1p(-other);
+          if (v) word |= mask;
+          return v;
+        });
+        const x = readout.external(word), z = state.value(x);
+        resolved.set(x,z);
+        ranked.push([probability(z),x]);
+      }
+      return ranked.sort(rowOrder).map(row => row[1]);
+    }
+    return {summary:first.summary,value,candidates};
+  }
+
+  // Encode x as (x, parity(x)). The extra mode is completely determined
+  // by the original qubits. A local rotation acts on two parity blocks.
+  function routedSpinor({n,gates,start},readout,schedule,prefix,target,progress) {
+    const {internal,external,finish,rotations} = readout;
+    const {core,closed,peakLive} = schedule;
+    const goal = typeof target === "bigint" ? internal(target) : target;
+    const encode = x => signalParity(x) ? x | bit(n) : x;
+    const at = Array.from({length:n+1},(_,q) => q), site = at.slice();
+    const known = Int8Array.from({length:n},(_,q) => Number((start >> BigInt(q)) & 1n));
+    // Store each unordered pair just once. No diagonal terms are needed.
+    const phase = new Float64Array(n*(n-1)/2);
+    const pairSlot = (a,b) => a>b ? a*(a-1)/2+b : b*(b-1)/2+a;
+    const pi = Math.PI, zero = [0,0], one = [1,0];
+    const H = mgGate1("h"), S = mgGate1("s"), Sd = mgGate1("sdg");
+    let swaps = 0, projected = 0, count = 0, bonds = 0, planes = 0;
+
+    // Logical state = diagonal phase * permuted spinor. An fSWAP adds
+    // a minus sign on 11. Record its inverse in the same phase ledger as
+    // the circuit's controlled phases. Two crossings cancel exactly.
+    function addPhase(q,j,angle) {
+      const slot = pairSlot(q,j);
+      const t = phase[slot] + angle;
+      const w = t - 2*pi*Math.floor((t+pi)/(2*pi));
+      phase[slot] = w === -pi ? pi : w;
+    }
+    function unit(t) {
+      if (!t) return one;
+      if (Math.abs(t) === pi) return [-1,0];
+      return sincos(t);
+    }
+    // Wick's rule gives <product_j exp(i*w_j*x_j)> as one Pfaffian.
+    // Each factor is c + d Z, with c=(1+exp(iw))/2, d=(1-exp(iw))/2.
+    // Multiplying by the parity of the spectator modes exchanges c and d.
+    function moment(q,G,odd) {
+      const indices=[], c=[], d=[], W=2*(n+1);
+      for(let j=0;j<n-1;++j) {
+        const [r,i]=unit(phase[pairSlot(q,at[j])]);
+        const sign=odd ? -1 : 1;
+        if (r===sign && !i) continue;
+        indices.push(2*j,2*j+1);
+        c.push([(1+sign*r)/2,sign*i/2]);
+        d.push([(1-sign*r)/2,-sign*i/2]);
+      }
+      const N=indices.length;
+      if(!N) return one;
+      const R=new Float64Array(N*N), I=new Float64Array(N*N);
+      for(let i=0;i<N;++i) {
+        const u=i&1 ? one : d[i>>1];
+        for(let j=i+1;j<N;++j) {
+          const z=j&1 ? u : mgMulC(u,d[j>>1]), g=G[indices[i]*W+indices[j]];
+          R[i*N+j]=z[0]*g;
+          I[i*N+j]=z[1]*g;
+        }
+        if(!(i&1)){
+          R[i*N+i+1]+=c[i>>1][0];
+          I[i*N+i+1]+=c[i>>1][1];
+        }
+      }
+      const [re,im,e]=complexPfaffian(R,I,N,N,true);
+      return [re*2**e,im*2**e];
+    }
+    // For a pending sign string, factor out the diagonal of U. What
+    // remains is c I + s Q, Q = gamma(u) gamma(v) product_j Z_j.
+    // A rotation on any pair of these Majoranas has overlap
+    // c cos(t) + s sin(t) Pf(G without that pair), with orientation.
+    // Pivot the other axes first so a single Pfaffian elimination
+    // supplies a candidate pair even when the full matrix is singular.
+    function plane(q,U,G,quality) {
+      const c = Math.hypot(...U[0]), s = Math.hypot(...U[1]);
+      if (c<1e-12 || s<1e-12 || quality>1-1e-13) return null;
+      const plus=[], minus=[];
+      let fixed = 1, parity = 1;
+      for (let i=0; i<n-1; ++i) {
+        const j=at[i], w=phase[pairSlot(q,j)];
+        if (w && Math.abs(w)!==pi) return null;
+        if (known[j]<0) (w ? minus : plus).push(2*i,2*i+1);
+        else if (known[j]) { parity=-parity; if (w) fixed=-fixed; }
+      }
+      // The complementary string differs by the conserved total parity.
+      const flip = minus.length>plus.length;
+      const axes = flip ? plus : minus;
+      const d0 = [U[0][0]/c,U[0][1]/c], d1 = [U[3][0]/c,U[3][1]/c];
+      const [x,y] = mgDivC(U[1],mgMulC(d0,[s,0]));
+      const u = flip ? [y,x] : [-x,y];
+      const qa = 2*(n-1), qb = 2*n+Number(flip);
+      axes.push(qa,qb);
+      const N=axes.length, W=2*(n+1), A=new Float64Array(N*N);
+      const order = Array.from({length:N},(_,i) => i);
+      for (let i=0; i<N; ++i) for (let j=i+1; j<N; ++j) {
+        const a=axes[i], b=axes[j];
+        const v = a===qa ? u[0]*G[qa*W+b]+u[1]*G[(qa+1)*W+b] :
+          b===qa ? u[0]*G[a*W+qa]+u[1]*G[a*W+qa+1] : G[a*W+b];
+        A[i*N+j]=v; A[j*N+i]=-v;
+      }
+      let pf = flip ? fixed*parity : fixed;
+      for (let k=0; k<N-2; k+=2) {
+        let p=0,h=0,best=0;
+        for(let i=k; i<N; ++i) for(let j=i+1; j<N; ++j) {
+          const v=Math.abs(A[order[i]*N+order[j]]);
+          if(v>best){best=v;p=i;h=j;}
+        }
+        if(best<1e-12) return null;
+        if(p!==k){[order[k],order[p]]=[order[p],order[k]];pf=-pf;}
+        if(h!==k+1){[order[k+1],order[h]]=[order[h],order[k+1]];pf=-pf;}
+        const a=order[k]*N, b=order[k+1]*N, pivot=A[a+order[k+1]];
+        pf*=pivot;
+        for(let i=k+2;i<N;++i) {
+          const l=order[i], f=A[a+l]/pivot,g=A[b+l]/pivot;
+          for(let j=i+1;j<N;++j) {
+            const m=order[j];
+            A[l*N+m] -= f*A[b+m]-g*A[a+m];
+            A[m*N+l] = -A[l*N+m];
+          }
+        }
+      }
+      // C is the oriented cofactor matrix. Apply it via the factored
+      // Pfaffian, including a possibly zero last pivot. The largest
+      // singular plane gives the largest possible spectator overlap.
+      const last=A[order[N-2]*N+order[N-1]];
+      function cofactor(vec) {
+        const z=vec.slice();
+        for(let k=0;k<N-2;k+=2) {
+          const a=order[k],b=order[k+1],pivot=A[a*N+b];
+          for(let j=k+2;j<N;++j) {
+            const l=order[j];
+            z[l]+=(A[b*N+l]*z[a]-A[a*N+l]*z[b])/pivot;
+          }
+        }
+        for(let k=0;k<N;k+=2) {
+          const a=order[k],b=order[k+1],p=k===N-2 ? pf : pf*last/A[a*N+b];
+          const v=z[a];
+          z[a]=p*z[b]; z[b]=-p*v;
+        }
+        for(let k=N-4;k>=0;k-=2) {
+          const a=order[k],b=order[k+1],pivot=A[a*N+b];
+          for(let j=k+2;j<N;++j) {
+            const l=order[j];
+            z[a]+=A[b*N+l]*z[l]/pivot; z[b]-=A[a*N+l]*z[l]/pivot;
+          }
+        }
+        return z;
+      }
+      function direction(v) {
+        const out = new Float64Array(W);
+        for (let i=0;i<N;++i) out[axes[i]]=v[i];
+        out[qa+1]=out[qa]*u[1]; out[qa]*=u[0];
+        return out;
+      }
+      let left, right = new Float64Array(N), overlap=0;
+      right[order[N-1]]=1;
+      for (let iter=0;iter<8;++iter) {
+        left=cofactor(right);
+        let size=0;
+        for(let i=0;i<N;++i) size+=left[i]*left[i];
+        size=Math.sqrt(size);
+        if (!(size>1e-14)) return null;
+        for(let i=0;i<N;++i) left[i]/=size;
+        const prev=overlap;
+        overlap=size;
+        if (size>=1-1e-14 || size-prev<1e-12 || iter===7) break;
+        for(let i=0;i<N;++i) right[i]=-right[i];
+        [left,right]=[right,left];
+      }
+      const norm=Math.hypot(c,s*overlap);
+      if(norm<=quality+1e-13) return null;
+      return [["plane",direction(left),direction(right),c/norm,s*overlap/norm],["d1",n-1,d0,d1]];
+    }
+    // Let Z be the pending diagonal on the spectator modes. In sector s
+    // the diagonal entries of U have weight Pr(s), the off-diagonal
+    // entries have weight E[Z 1_s] and its conjugate. Normalizing gives
+    // the matchgate block maximizing the real overlap with this update,
+    // subject to keeping det(U) in both sectors.
+    function project(q,U,G) {
+      const a=2*(n-1), W=2*(n+1);
+      const g=(i,j)=>G[(a+i)*W+(a+j)];
+      const par = g(0,1)*g(2,3)-g(0,2)*g(1,3)+g(0,3)*g(1,2);
+      const u=moment(q,G,false),v=moment(q,G,true);
+      let quality = 0;
+      function sector(sign) {
+        const m=Math.max(0,1+sign*par);
+        const r=u[0]+sign*v[0],i=u[1]+sign*v[1];
+        const d=Math.hypot(m*U[0][0],m*U[0][1],Math.hypot(r,i)*Math.hypot(...U[1]));
+        quality += 0.5*d;
+        if (d<1e-12) return U;
+        const z=[r/d,i/d],p=[m/d,0];
+        return [mgMulC(U[0],p),mgMulC(U[1],z),mgMulC(U[2],[z[0],-z[1]]),mgMulC(U[3],p)];
+      }
+      const [A,B,C,D]=sector(1), [E,F,H,J]=sector(-1);
+      const M=[A,zero,zero,B, zero,E,F,zero, zero,H,J,zero, C,zero,zero,D];
+      return plane(q,U,G,quality) ?? [["m2",n-1,n,M]];
+    }
+    let currentGamma, probabilityOne, saveState, canClose = false, quartets = 0;
+    function* local(q,U) {
+      if (!U[1][0] && !U[1][1] && !U[2][0] && !U[2][1]) {
+        yield ["d1",site[q],U[0],U[3]];
+        return;
+      }
+      while (site[q] < n-1) {
+        const p = site[q], j = at[p+1];
+        yield ["fswap",p,p+1];
+        at[p] = j; at[p+1] = q;
+        site[j] = p; site[q] = p+1;
+        addPhase(q,j,pi);
+        ++swaps;
+      }
+      const invert = !U[0][0] && !U[0][1] && !U[3][0] && !U[3][1];
+      if (goal !== null && canClose) {
+        const spectators = [], weights = [];
+        let fixed = 0;
+        for (let k=0; k<n-1; ++k) {
+          const l=at[k], w=phase[pairSlot(q,l)];
+          if (known[l]<0) { spectators.push(k); weights.push(w); }
+          if (known[l]===1) fixed += w;
+        }
+        if (spectators.length>=2) {
+          ++quartets;
+          ++bonds;
+          yield ["fourth",spectators,n-1,n,U,fixed,weights];
+          known[q] = invert && known[q]>=0 ? known[q]^1 : -1;
+          return;
+        }
+      }
+      let fixed = 0, parity = 0, others = 0, nonzero = 0, negative = 0, total = 0;
+      for (let j=0; j<n; ++j) {
+        if (j === q) continue;
+        const slot = pairSlot(q,j), w = phase[slot];
+        if (known[q] >= 0 || invert) {
+          // A known input or a bit flip can push its entire phase to j.
+          if (w && known[q] !== 0) yield ["d1",site[j],one,unit(w)];
+          phase[slot] = known[q] < 0 ? -w : 0;
+        } else if (known[j] >= 0) {
+          parity ^= known[j];
+          if (known[j]) fixed += w;
+        } else {
+          ++others;
+          if (w) ++nonzero;
+          if (Math.abs(w) === pi) ++negative;
+          total += w;
+        }
+      }
+      // q XOR the partner gives the parity of all other wires. Conjugate
+      // U in each parity sector by its pending phase. A single unknown
+      // neighbor, or a full string of Zs, is determined exactly. Otherwise
+      // use both conditional phase moments of the actual state.
+      let even = fixed, odd = fixed;
+      if (others === 1) odd += total;
+      else if (others && negative === others) odd += pi;
+      else if (nonzero) {
+        // Strip an exact output flip before fitting a near-inversion.
+        // This keeps the larger matrix element on the diagonal.
+        const flip = Math.hypot(...U[1]) > Math.hypot(...U[0])+1e-14;
+        const steps = project(q,flip ? [U[2],U[3],U[0],U[1]] : U,currentGamma());
+        ++projected;
+        if (steps[0][0]==="plane") ++planes;
+        ++bonds;
+        yield* steps;
+        known[q]=-1;
+        if (flip) yield* local(q,[zero,one,one,zero]);
+        return;
+      }
+      if (parity) [even,odd] = [odd,even];
+      const block = t => {
+        const z = unit(t);
+        return [mgMulC(U[1],z),mgMulC(U[2],[z[0],-z[1]])];
+      };
+      const [eb,ec] = block(even), [ob,oc] = block(odd);
+      const M = [U[0],zero,zero,eb, zero,U[0],ob,zero,
+        zero,oc,U[3],zero, ec,zero,zero,U[3]];
+      ++bonds;
+      yield ["m2",n-1,n,M];
+      known[q] = invert && known[q] >= 0 ? known[q]^1 : -1;
+    }
+    function* route() {
+      // Compose local gates until an interaction actually needs the wire.
+      // This keeps independent product rotations exact and avoids routing
+      // extra basis changes between consecutive controlled gates.
+      const pending = new Array(n);
+      function queue(q,U) {
+        pending[q] = pending[q] ? mgMul2(U,pending[q]) : U;
+      }
+      function* flush(q) {
+        if (pending[q]) yield* local(q,pending[q]);
+        pending[q] = null;
+      }
+      // All queries start with the same state immediately before the
+      // first pin. Keep just that state, independent of circuit depth.
+      const resume = goal!==null && prefix.state;
+      if (resume) {
+        for (let i=0; i<=n; ++i) { at[i]=prefix.at[i]; site[i]=prefix.site[i]; }
+        known.set(prefix.known);
+        phase.set(prefix.phase);
+        for (let i=0; i<n; ++i) pending[i]=prefix.pending[i];
+        ({swaps,projected,count,bonds,planes,quartets}=prefix);
+      }
+      const begin = resume ? prefix.cursor : 0;
+      for (let cursor=begin; cursor<core.length; ++cursor) {
+        const [op,[a,b],angle] = core[cursor];
+        canClose = closed[cursor];
+        if (progress && !((cursor-begin)%16)) progress((cursor-begin)/(core.length-begin));
+        const t = angle == null ? 0 : signalAngle(angle);
+        if (op==="pin") {
+          yield* flush(a);
+          if (goal!==null) {
+            if (!prefix.state) {
+              Object.assign(prefix,{cursor,swaps,projected,count,bonds,planes,quartets,
+                at:at.slice(),site:site.slice(),known:known.slice(),phase:phase.slice(),
+                pending:pending.slice(),state:saveState()});
+            }
+            const v = typeof goal === "function" ? goal(a,() => probabilityOne(site[a])) :
+              Number(goal >> BigInt(a) & 1n);
+            yield ["pin",site[a],v];
+            known[a]=v;
+          }
+          continue;
+        }
+        if (b === undefined) {
+          queue(a,mgGate1(op,t));
+          continue;
+        }
+        if (op === "cy") queue(b,Sd);
+        if (op === "cx" || op === "cy") queue(b,H);
+        // Local rotations on different wires commute. Move the target
+        // first so the control can pass it before the controlled phase.
+        yield* flush(b);
+        yield* flush(a);
+        if (op === "cx" || op === "cy") {
+          addPhase(a,b,pi);
+          queue(b,H);
+          if (op === "cy") queue(b,S);
+        } else if (op === "rzz") {
+          yield ["d1",site[a],unit(-t/2),unit(t/2)];
+          yield ["d1",site[b],one,unit(t)];
+          addPhase(a,b,-2*t);
+        } else {
+          if (op === "crz") yield ["d1",site[a],one,unit(-t/2)];
+          addPhase(a,b,op === "cz" ? pi : t);
+        }
+      }
+      for (let q=0; q<n; ++q) yield* flush(q);
+    }
+    // Feed the spinor directly, without building a list of exchanges.
+    const compiled = {
+      initial:goal!==null && prefix.state,
+      *run(covariance,marginal,snapshot) {
+        currentGamma=covariance;
+        probabilityOne=marginal;
+        saveState=snapshot;
+        for (const step of route()) { ++count; yield step; }
+      },
+      get length() { return count; },
+    };
+    const state = spinorFromPlan({n:n+1,gates,start:encode(start)},
+      {compiled,hasInteracting:false,termFlipMask:0n,matchgateRouting:true},at);
+    const mask = bit(n)-1n;
+    const summary = matchgateSummary(state,n,rotations,count,bonds,swaps,projected,
+      {conditioned:goal!==null,peakLive,quartets,planes});
+    function value(address,progress) {
+      const x = internal(address);
+      let angle = 0;
+      for (const b of _bits(x)) {
+        const j = indexOfBit(b), row = j*(j-1)/2;
+        for (const a of _bits(x & (b-1n))) angle += phase[row+indexOfBit(a)];
+      }
+      const z = state.rawValue(encode(x),progress);
+      return finish(x,phaseMul(z,complex(...unit(angle))));
+    }
+    function candidates(k) {
+      const words = state.candidates(k);
+      return words.filter(w => !signalParity(w)).map(w => external(w & mask));
+    }
+    return {summary,value,candidates};
+  }
+
+  function simplifySpinor(n,gates) {
+    return cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, gates)));
+  }
+
+  // CX(a,b), a phase on b, and CX(b,a) send (x,y) to (y,x^y).
+  // The phase sees x^y in both forms. Use just one controlled gate
+  // and let spinorWiring carry the permutation through to readout.
+  function simplifyCrossedControls(gates) {
+    const out = [], diagonal = new Set(["rz","z","s","sdg","t","tdg","p","u1"]);
+    for (let i=0; i<gates.length; ++i) {
+      const [op,[a,b]] = gates[i];
+      if (op==="cx") {
+        let j=i+1;
+        while (j<gates.length && diagonal.has(gates[j][0]) && gates[j][1][0]===b) ++j;
+        const reverse = gates[j];
+        if (reverse?.[0]==="cx" && reverse[1][0]===b && reverse[1][1]===a) {
+          out.push(reverse,["swap",[a,b],null]);
+          while (++i<j) out.push(gates[i]);
+          continue;
+        }
+      }
+      out.push(gates[i]);
+    }
+    return out;
+  }
+
+  function matchgateProgram({n,gates:source,start},folded,requireFull) {
+    function exact(plan,ops,order) {
+      const input = order ? spinorPermute(start,order) : start;
+      const state = spinorFromPlan({n,gates:ops,start:input},{...plan,matchgateRouting:true},order);
+      const bonds = plan.compiled.reduce((total,step) => total + (step[0] === "m2"),0);
+      const summary = matchgateSummary(state,n,state.summary.rotations,plan.compiled.length,bonds);
+      return {summary,value:state.value,candidates:state.candidates};
+    }
+    // Folding a known control can hide the first CX in an XX rotation.
+    // Check the original bonds before specializing to this basis input.
+    for (const ops of source === folded ? [source] : [source,folded]) {
+      const gates = simplifySpinor(n,ops);
+      const native = compileMatchgateRing(n,gates,false,true);
+      if (native) return exact(native,gates,null);
+      const crossed = simplifyCrossedControls(gates);
+      const wiring = spinorWiring(n,crossed);
+      const moved = wiring.gates.length !== crossed.length;
+      const logical = {n,gates:moved ? simplifySpinor(n,wiring.gates) : gates,start};
+      const order = matchgateWireOrder(n,logical.gates);
+      if (order && (moved || order.some((q,p) => p !== q))) {
+        const site = new Array(n);
+        order.forEach((q,p) => { site[q] = p; });
+        const line = logical.gates.map(([op,qs,t]) => [op,qs.map(q => site[q]),t]);
+        const plan = compileMatchgateRing(n,line,false,true);
+        if (plan) return spinorOutput(exact(plan,line,order),wiring.at);
+      }
+      if (ops !== folded) continue;
+      const routed = routeMatchgates(logical);
+      if (requireFull && routed.summary.estimated) {
+        throw new RangeError("This routing needs phase estimates. Turn on Allow estimates to run it.");
+      }
+      return spinorOutput(routed,wiring.at);
+    }
+  }
+
   function forcedSpinorProgram(circuit, cutwidthBits = 26, requireFull = false) {
     const {n, start} = circuit;
-    const simplify = gates => cancelInverses(n, fuseDiagonalGadgets(n, cancelInverses(n, gates)));
-    let gates = simplify(circuit.gates);
+    let gates = simplifySpinor(n,circuit.gates);
     // Preserve already fused matchgates such as SWAP followed by CZ.
     const direct = pfaffianRingProgram({n, gates, start}, "auto");
     if (direct) return direct;
@@ -9787,7 +10365,7 @@ function createWidV7(kernelFactory) {
       return spinorContraction(n, gates, start, cutwidthBits, requireFull);
     }
     const wiring = spinorWiring(n, gates);
-    gates = simplify(wiring.gates);
+    gates = simplifySpinor(n,wiring.gates);
     const reduced = pfaffianRingProgram({n, gates, start}, "auto") ||
       spinorContraction(n, gates, start, cutwidthBits, requireFull);
     return spinorOutput(reduced, wiring.at);
@@ -9811,15 +10389,17 @@ function createWidV7(kernelFactory) {
       };
     }
 
-    // 2. Always check table-free polynomial folding + uncapped SIMD128 Wasm F_2 butterfly closure
-    //    up to `cutwidthBits` (with allowSparse=false so >RAM allocations hand off cleanly to Spinor Pfaffian):
-    const frontEnd = extractSignalFrontEnd({n, gates, start});
+    // The dense update uses 32-bit slot arithmetic. Wider plans can
+    // still use the Pfaffian reader without allocating a dense table.
+    const circuit = {n, gates, start};
+    const frontEnd = extractSignalFrontEnd(circuit);
     const policies = cutwidthBits > 0 ? ["pfaffian", cutwidthBits] : ["pfaffian"];
     for (const policy of policies) {
       try {
-        const exactSig = prepareSignals({n, gates, start}, policy, true, frontEnd);
+        const exactSig = prepareSignals(circuit, policy, true, frontEnd);
+        if (exactSig.summary.active > 30) continue;
         if (exactSig.summary.omitted === 0) {
-          const prog = signalProgram({n, gates, start}, policy, false, undefined, exactSig, false);
+          const prog = signalProgram(circuit, policy, true, undefined, exactSig, false);
           const phaseInfo = Object.freeze({
             ...(prog.summary.phase || {}), mode: "pfaffian", backend:"signal", tableFree: policy === "pfaffian", pfaffian: prog.summary.rotations,
           });
@@ -9838,7 +10418,10 @@ function createWidV7(kernelFactory) {
           };
           return {summary, value: prog.value, candidates: findCandidates};
         }
-      } catch { /* Exceeded fast SIMD128 Wasm budget -> trigger routed Spinor Pfaffian */ }
+      } catch (err) {
+        if (!(err instanceof RangeError)) throw err;
+        // The workspace may be unavailable, or this plan omits rotations.
+      }
     }
 
     // Try a dynamic placement before considering a truncated spinor.
@@ -9853,13 +10436,14 @@ function createWidV7(kernelFactory) {
       };
     }
     if (requireFull) {
-      throw new RangeError(`No full Spinor contraction fit the ${cutwidthBits}-bit budget. Increase Bits or allow estimates.`);
+      // The parity encoding can still be exact without an interaction sum.
+      return matchgateProgram(circuit,gates,true);
     }
-    // Routing can destroy adjacency for an otherwise projectable circuit.
+    // Try the original placement as routing can destroy adjacency. If the
+    // gates still mix parity, reuse the routed stream with two modes per wire.
     const projected = pfaffianRingProgram({n, gates, start}, "pfaffian",
-      {allowInteracting:true, allowEstimate:true});
-    if (projected) return {...projected, summary:Object.freeze({...projected.summary, cutwidthBits})};
-    throw new RangeError("No supported Spinor projection or exact contraction fits this circuit. Bosonic Pair can search its symbolic blocks independently.");
+      {allowInteracting:true, allowEstimate:true}) || pairedSpinorProjection(n, dyn, start);
+    return {...projected, summary:Object.freeze({...projected.summary, cutwidthBits})};
   }
 
   // The determinants of the even and odd parity blocks of a matchgate
@@ -9991,7 +10575,7 @@ function createWidV7(kernelFactory) {
 
     // Local 2-qubit Majorana generators {X_a I_b, Y_a I_b, Z_a X_b, Z_a Y_b} for real SO(4) Spinor conjugation:
     const Z0 = [0, 0], P1 = [1, 0], M1 = [-1, 0], I1 = [0, 1], MI1 = [0, -1];
-    const G4 = hasInteracting ? [
+    const G4 = hasInteracting || compiled.run ? [
       [Z0,Z0,P1,Z0, Z0,Z0,Z0,P1, P1,Z0,Z0,Z0, Z0,P1,Z0,Z0],
       [Z0,Z0,MI1,Z0, Z0,Z0,Z0,MI1, I1,Z0,Z0,Z0, Z0,I1,Z0,Z0],
       [Z0,P1,Z0,Z0, P1,Z0,Z0,Z0, Z0,Z0,Z0,M1, Z0,Z0,M1,Z0],
@@ -10035,8 +10619,31 @@ function createWidV7(kernelFactory) {
       }
     }
 
+    // Keep the same covariance between successive projections. A local
+    // matchgate acts as a real rotation of the involved Majorana modes.
+    let liveGamma = null;
+    const values = new Float64Array(4);
+    function rotateCovariance(first, width, matrix) {
+      const W = 2*n;
+      for (let j=0; j<W; ++j) {
+        for (let a=0; a<width; ++a) values[a]=liveGamma[(first+a)*W+j];
+        for (let a=0; a<width; ++a) {
+          let v=0;
+          for (let b=0; b<width; ++b) v+=matrix[a*width+b]*values[b];
+          liveGamma[(first+a)*W+j]=v;
+        }
+      }
+      for (let j=0; j<W; ++j) {
+        const offset=j*W+first;
+        for (let a=0; a<width; ++a) values[a]=liveGamma[offset+a];
+        for (let a=0; a<width; ++a) {
+          let v=0;
+          for (let b=0; b<width; ++b) v+=matrix[a*width+b]*values[b];
+          liveGamma[offset+a]=v;
+        }
+      }
+    }
     function rotateQuarticsM4(a, b, M4) {
-      if (!quartics.length) return;
       const M4d = new Array(16);
       for (let ro = 0; ro < 4; ++ro) for (let co = 0; co < 4; ++co) {
         const z = M4[co * 4 + ro];
@@ -10050,6 +10657,7 @@ function createWidV7(kernelFactory) {
           R4[nu * 4 + mu] = 0.25 * (prod[0][0] + prod[5][0] + prod[10][0] + prod[15][0]);
         }
       }
+      if (liveGamma) rotateCovariance(2*a,4,R4);
       const c0 = 2 * a, c1 = c0 + 1, c2 = 2 * b, c3 = c2 + 1;
       for (let qi = 0; qi < quartics.length; ++qi) {
         const vecs = quartics[qi].vecs;
@@ -10381,13 +10989,282 @@ function createWidV7(kernelFactory) {
       return nextList;
     }
 
-    for (const step of compiled) {
+    // For a block that closes at fourth order, retain the independent
+    // four-mode correlations until readout brings it back to pairs. The
+    // initial fourth moment is Wick's Pfaffian. A phase-controlled update
+    // need not satisfy that identity. Ratios include Jordan-Wigner signs.
+    let fourth = [];
+    function pairRatio(a,b) {
+      const idx = Math.min(a,b)*n + Math.max(a,b);
+      return cm([Tre[idx],Tim[idx]],prefParity(a)^prefParity(b) ? -1 : 1);
+    }
+    function setPair(a,b,z) {
+      if (a>b) [a,b]=[b,a];
+      const s = prefParity(a)^prefParity(b) ? -1 : 1;
+      Tre[a*n+b]=s*z[0]; Tim[a*n+b]=s*z[1];
+      Tre[b*n+a]=-s*z[0]; Tim[b*n+a]=-s*z[1];
+    }
+    function minor(mask) {
+      if (!mask) return P1;
+      const stored = fourth.find(f => f.mask === mask);
+      if (stored) return stored.z;
+      const [i,j,k,l] = Array.from(_bits(mask),indexOfBit);
+      if (k === undefined) return pairRatio(i,j);
+      return mgAddC(mgSubC(mgMulC(pairRatio(i,j),pairRatio(k,l)),
+        mgMulC(pairRatio(i,k),pairRatio(j,l))),mgMulC(pairRatio(i,l),pairRatio(j,k)));
+    }
+    // Change the reference only after every old moment has been read.
+    function changeChart(axes,pivot,coefficient,keepFourth=true) {
+      const base = coefficient(pivot), pairs = [], next = [];
+      function ratio(mask) { return mgDivC(coefficient(pivot ^ mask),base); }
+      for (let i=0; i<axes.length; ++i) for (let j=0; j<i; ++j) {
+        const a=axes[i], b=axes[j], pair=bit(a)|bit(b);
+        pairs.push([a,b,ratio(pair)]);
+        if (!keepFourth) continue;
+        for (let k=0; k<j; ++k) for (let l=0; l<k; ++l) {
+          const mask = pair | bit(axes[k]) | bit(axes[l]);
+          next.push({mask,z:ratio(mask)});
+        }
+      }
+      [alphaRe,alphaIm] = mgMulC([alphaRe,alphaIm],base);
+      normAlpha();
+      for (const b of _bits(pivot)) r[indexOfBit(b)] ^= 1;
+      for (const [i,j,z] of pairs) setPair(i,j,z);
+      fourth = next;
+    }
+    function applyFourth(spectators,a,b,U,fixed,weights) {
+      const flip = bit(a)|bit(b);
+      function rotated(mask) {
+        const v = r[a] ^ Number(Boolean(mask & bit(a)));
+        let t = fixed;
+        for (let k=0; k<spectators.length; ++k) {
+          const j = spectators[k];
+          if (r[j] ^ Number(Boolean(mask & bit(j)))) t += weights[k];
+        }
+        const z = sincos(v ? -t : t);
+        return mgAddC(mgMulC(U[3*v],minor(mask)),mgMulC(U[1+v],mgMulC(z,minor(mask^flip))));
+      }
+      const pivot = Math.hypot(...rotated(flip)) > Math.hypot(...rotated(0n)) ? flip : 0n;
+      changeChart([...spectators,a,b],pivot,rotated);
+    }
+    function pinFourth(q,v) {
+      const b=bit(q);
+      if (r[q]===v) {
+        fourth = fourth.filter(f => !(f.mask & b));
+      } else {
+        let support=0n, best=0, pivot=0n;
+        for (const f of fourth) {
+          support |= f.mask;
+          if (!(f.mask & b)) continue;
+          const size=Math.hypot(...f.z);
+          if (size>best) { best=size; pivot=f.mask; }
+        }
+        const axes = Array.from(_bits(support & ~b), indexOfBit);
+        for (const j of axes) {
+          const size=Math.hypot(...pairRatio(q,j));
+          if (size>best) { best=size; pivot=b|bit(j); }
+        }
+        if (!pivot) { alphaRe=alphaIm=0; fourth=[]; return; }
+        changeChart(axes,pivot,minor);
+      }
+      for (let j=0; j<n; ++j) Tre[q*n+j]=Tim[q*n+j]=Tre[j*n+q]=Tim[j*n+q]=0;
+    }
+    // In the current chart gamma(x) produces one creation vector X.
+    // Acting with c + s gamma(x) gamma(y) multiplies the scalar by d
+    // and adds (s/d) X wedge Y to the pairing matrix. This is one
+    // Gaussian rotation, with no sum over occupied subsets.
+    function applyPlane(x,y,c,s) {
+      function creation(v) {
+        const out=[];
+        for(let j=0;j<n;++j) {
+          let re=v[2*j], im=r[j] ? -v[2*j+1] : v[2*j+1];
+          for(let k=0;k<n;++k) {
+            const a=v[2*k], b=r[k] ? v[2*k+1] : -v[2*k+1];
+            const i=k*n+j;
+            re+=a*Tre[i]-b*Tim[i];
+            im+=a*Tim[i]+b*Tre[i];
+          }
+          out.push([re,im]);
+        }
+        return out;
+      }
+      const X=creation(x),Y=creation(y);
+      let d=[c,0];
+      for(let i=0;i<n;++i) d=mgAddC(d,cm(mgMulC([x[2*i],r[i]?x[2*i+1]:-x[2*i+1]],Y[i]),s));
+      function wedge(i,j) {return cm(mgSubC(mgMulC(X[i],Y[j]),mgMulC(X[j],Y[i])),s);}
+      let best=0,pivot=0n;
+      for(let i=0;i<n;++i) for(let j=i+1;j<n;++j) {
+        const v=wedge(i,j), amp=mgAddC(v,mgMulC(d,[Tre[i*n+j],Tim[i*n+j]]));
+        const norm=amp[0]**2+amp[1]**2;
+        if(norm>best){best=norm;pivot=bit(i)|bit(j);}
+      }
+      if(pivot && best>64*(d[0]**2+d[1]**2)) {
+        // Evaluate the new reference and pair ratios without dividing
+        // by a vanishing overlap with the old reference.
+        function w(i,j) {return cm(wedge(i,j),prefParity(i)^prefParity(j)?-1:1);}
+        function coefficient(mask) {
+          if (!mask) return d;
+          const [i,j,k,l]=Array.from(_bits(mask),indexOfBit);
+          const z=mgMulC(d,minor(mask));
+          if (k===undefined) return mgAddC(z,w(i,j));
+          function cross(a,b,c,d) {
+            return mgAddC(mgMulC(w(a,b),pairRatio(c,d)),mgMulC(pairRatio(a,b),w(c,d)));
+          }
+          return mgAddC(z,mgAddC(mgSubC(cross(i,j,k,l),cross(i,k,j,l)),cross(i,l,j,k)));
+        }
+        changeChart(Array.from(r.keys()),pivot,coefficient,false);
+      } else {
+        [alphaRe,alphaIm]=mgMulC([alphaRe,alphaIm],d);
+        normAlpha();
+        for(let i=0;i<n;++i) for(let j=i+1;j<n;++j) {
+          const [a,b]=mgDivC(wedge(i,j),d);
+          Tre[i*n+j]+=a;Tim[i*n+j]+=b;
+          Tre[j*n+i]=-Tre[i*n+j];Tim[j*n+i]=-Tim[i*n+j];
+        }
+      }
+      if(liveGamma) {
+        const W=2*n;
+        for(const step of [1,W]) for(let j=0;j<W;++j) {
+          let u=0,v=0;
+          const start=step===1 ? j*W : j;
+          for(let i=0;i<W;++i) {
+            u+=x[i]*liveGamma[start+i*step];
+            v+=y[i]*liveGamma[start+i*step];
+          }
+          const a=2*s*(c*v-s*u), b=-2*s*(c*u+s*v);
+          for(let i=0;i<W;++i) liveGamma[start+i*step]+=a*x[i]+b*y[i];
+        }
+      }
+    }
+    // Exchange both axes of the pairing matrix. Occupied pairs change
+    // sign, including those in the fourth-order term relative to r.
+    function exchangeModes(a,b) {
+      for (const f of fourth) {
+        const i=Number(Boolean(f.mask & bit(a))), j=Number(Boolean(f.mask & bit(b)));
+        if (((r[a]^i) & (r[b]^j)) !== (r[a]&r[b])) f.z=cm(f.z,-1);
+        if (i!==j) f.mask ^= bit(a)|bit(b);
+      }
+      if (r[a] && r[b]) { alphaRe = -alphaRe; alphaIm = -alphaIm; }
+      const old = r[a]; r[a] = r[b]; r[b] = old;
+      const rowA = a*n, rowB = b*n;
+      for (let i=0; i<n; ++i) {
+        if (i === a || i === b) continue;
+        const ar = Tre[rowA+i], ai = Tim[rowA+i];
+        const br = Tre[rowB+i], bi = Tim[rowB+i];
+        Tre[rowA+i] = br; Tim[rowA+i] = bi;
+        Tre[rowB+i] = ar; Tim[rowB+i] = ai;
+        Tre[i*n+a] = -br; Tim[i*n+a] = -bi;
+        Tre[i*n+b] = -ar; Tim[i*n+b] = -ai;
+      }
+      Tre[rowA+b] *= -1; Tim[rowA+b] *= -1;
+      Tre[rowB+a] *= -1; Tim[rowB+a] *= -1;
+    }
+    let cachedGamma = null;
+    function covariance() { return liveGamma ??= getGamma(); }
+    function probabilityOne(q) {
+      if (!fourth.length) {
+        const z = covariance()[2*q*(2*n)+2*q+1];
+        return Math.min(1,Math.max(0,(1-z)/2));
+      }
+      // In a closed block the scalar, pairs and fourth moments exhaust
+      // the norm. Take the ratio before multiplying by the common scale.
+      let total = 1, flipped = 0;
+      for (let a=0; a<n; ++a) for (let b=0; b<a; ++b) {
+        const i = a*n+b, weight = Tre[i]**2 + Tim[i]**2;
+        total += weight;
+        if (a===q || b===q) flipped += weight;
+      }
+      for (const f of fourth) {
+        const weight = f.z[0]**2 + f.z[1]**2;
+        total += weight;
+        if (f.mask & bit(q)) flipped += weight;
+      }
+      return r[q] ? 1-flipped/total : flipped/total;
+    }
+    function snapshot() {
+      return {alphaRe,alphaIm,alphaExp,r:r.slice(),Tre:Tre.slice(),Tim:Tim.slice(),
+        fourth:fourth.map(f => ({...f})),gamma:liveGamma?.slice()};
+    }
+    if (compiled.initial) {
+      const state = compiled.initial;
+      ({alphaRe,alphaIm,alphaExp}=state);
+      r.set(state.r);
+      Tre.set(state.Tre);
+      Tim.set(state.Tim);
+      fourth=state.fourth.map(f => ({...f}));
+      liveGamma=state.gamma?.slice();
+    }
+    const operations = compiled.run ? compiled.run(covariance,probabilityOne,snapshot) : compiled;
+    for (const step of operations) {
+      if (step[0] === "plane") {
+        applyPlane(...step.slice(1));
+        continue;
+      }
+      if (step[0] === "fourth") {
+        liveGamma = null;
+        applyFourth(...step.slice(1));
+        continue;
+      }
+      if (step[0] === "pin") {
+        liveGamma = null;
+        const [,q,v]=step;
+        if (fourth.some(f => f.mask & bit(q))) {
+          pinFourth(q,v);
+          continue;
+        }
+        if (r[q]===v) {
+          for(let j=0;j<n;++j) Tre[q*n+j]=Tim[q*n+j]=Tre[j*n+q]=Tim[j*n+q]=0;
+        } else {
+          let best=0, p=-1;
+          for(let j=0;j<n;++j) {
+            const m=Math.hypot(Tre[q*n+j],Tim[q*n+j]);
+            if(m>best){p=j;best=m;}
+          }
+          if(p<0){alphaRe=alphaIm=0;continue;}
+          // Move a nonzero pivot next to q for the projection, then
+          // restore the original order before taking the next step.
+          let a=p;
+          while (a<q-1){exchangeModes(a,a+1);++a;}
+          while (a>q+1){exchangeModes(a-1,a);--a;}
+          const M=Array(16).fill(Z0);
+          for(let j=0;j<4;++j) if((j>>(q<a?1:0)&1)===v) M[5*j]=P1;
+          applyMatchgateStep(Math.min(q,a),Math.max(q,a),M);
+          while(a>p){exchangeModes(a-1,a);--a;}
+          while(a<p){exchangeModes(a,a+1);++a;}
+        }
+        continue;
+      }
+      if (step[0] === "fswap") {
+        if (liveGamma) {
+          const W = 2*n, a=2*step[1], b=2*step[2];
+          for (let k=0; k<2; ++k) {
+            const i = a+k, j=b+k;
+            for (let p=0; p<W; ++p) {
+              const v=liveGamma[i*W+p];
+              liveGamma[i*W+p] = liveGamma[j*W+p];
+              liveGamma[j*W+p] = v;
+            }
+            for (let p=0; p<W; ++p) {
+              const v=liveGamma[p*W+i];
+              liveGamma[p*W+i] = liveGamma[p*W+j];
+              liveGamma[p*W+j] = v;
+            }
+          }
+        }
+        exchangeModes(step[1],step[2]);
+        continue;
+      }
       if (step[0] === "d1") {
         const [, q, d0, d1] = step;
         const stay = r[q] ? d1 : d0, flip = r[q] ? d0 : d1;
         const na = mgMulC([alphaRe, alphaIm], stay);
         alphaRe = na[0]; alphaIm = na[1]; normAlpha();
         const mult = mgDivC(flip, stay);
+        if (liveGamma) {
+          const [c,s]=mgDivC(d1,d0);
+          rotateCovariance(2*q,2,[c,-s,s,c]);
+        }
+        for (const f of fourth) if (f.mask & bit(q)) f.z=mgMulC(f.z,mult);
         rotateQuarticsMode1(q, mult);
         for (let j = 0; j < n; ++j) {
           if (j === q) continue;
@@ -10401,7 +11278,7 @@ function createWidV7(kernelFactory) {
       }
       if (step[0] === "m2") {
         const [, a, b, M4] = step;
-        if (quartics.length > 0) rotateQuarticsM4(a, b, M4);
+        if (liveGamma || quartics.length > 0) rotateQuarticsM4(a, b, M4);
         if (!applyMatchgateStep(a, b, M4)) break;
         continue;
       }
@@ -10494,6 +11371,7 @@ function createWidV7(kernelFactory) {
       }
     }
 
+    liveGamma = null;
     const pureQ = quartics.length > 0 ? foldQuarticsIntoSpinor(null) : [];
 
     function addScaledPf(aRe, aIm, aExp, bRe, bIm, bExp) {
@@ -10677,7 +11555,6 @@ function createWidV7(kernelFactory) {
       return norm;
     }
 
-    let cachedGamma = null;
     function getGamma() {
       if (cachedGamma) return cachedGamma;
       const augRe = new Float64Array(n * 2 * n), augIm = new Float64Array(n * 2 * n);
@@ -10779,7 +11656,9 @@ function createWidV7(kernelFactory) {
           if (2 * p + 1 !== 2 * q + 1) Gamma[(2 * p + 1) * W2 + (2 * q + 1)] = c11_im;
         }
       }
-      cachedGamma = Gamma;
+      // Routed amplitude queries only need the pairing matrix. Release
+      // the covariance workspace when the candidate search finishes.
+      if (!plan.matchgateRouting) cachedGamma = Gamma;
       return Gamma;
     }
 
@@ -10797,9 +11676,9 @@ function createWidV7(kernelFactory) {
       normAlpha();
     } else if (hasInteracting) getGamma();
 
-    function exactSubsetLogMarginal(Gamma, qubits, bits) {
+    function exactSubsetLogMarginal(Gamma, qubits, bits, mat) {
       const m = qubits.length, M = 2 * m, W2 = 2 * n;
-      const mat = new Float64Array(M * M);
+      mat.fill(0,0,M*M);
       for (let k = 0; k < m; ++k) {
         const sk = bits[k] ? -1 : 1;
         const u0 = 2 * qubits[k], u1 = u0 + 1;
@@ -10859,11 +11738,12 @@ function createWidV7(kernelFactory) {
       function words(ranked) {
         const out = ranked.map(row => row[1]);
         const last = bit(n) - 1n;
-        if (out.length < k && !out.includes(last)) out.push(last);
+        if (!plan.matchgateRouting && out.length < k && !out.includes(last)) out.push(last);
         return out;
       }
-      if (n <= 8) return words(smallCandidatePeaks(n,k,score));
-      const Gamma = getGamma(), WIN = 16;
+      if (!plan.matchgateRouting && n <= 8) return words(smallCandidatePeaks(n,k,score));
+      const Gamma = getGamma(), WIN = Math.min(16,n);
+      const scratch = new Float64Array(4*WIN*WIN);
       let refWordPre = 0n;
       for (let q = 0; q < n; ++q) if (r[q]) refWordPre |= bit(q);
       const beam = marginalBeam(n,k,{word:0n,bits:[],par:0,logM:0},(st,q,b) => {
@@ -10872,8 +11752,8 @@ function createWidV7(kernelFactory) {
         for (let j=qStart; j<=q; ++j) qSub.push(j);
         const winBits = st.bits.slice(qStart);
         winBits.push(b);
-        const dLog = exactSubsetLogMarginal(Gamma,qSub,winBits);
-        const prevLog = qSub.length > 1 ? exactSubsetLogMarginal(Gamma,qSub.slice(0,-1),winBits.slice(0,-1)) : 0;
+        const dLog = exactSubsetLogMarginal(Gamma,qSub,winBits,scratch);
+        const prevLog = qSub.length > 1 ? exactSubsetLogMarginal(Gamma,qSub.slice(0,-1),winBits.slice(0,-1),scratch) : 0;
         if (dLog > -700 && prevLog > -700) {
           return {bits:[...st.bits,b],par:st.par ^ b,logM:st.logM + (dLog-prevLog)};
         }
@@ -10896,11 +11776,14 @@ function createWidV7(kernelFactory) {
     return {summary, value, rawValue, candidates};
   }
 
-  function oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits = 26) {
+  function oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits = 26, matchgateRouting = false) {
     const {n, gates, start} = circuit;
     const folded = foldBasisControls(n,gates,start);
     if (folded.word !== undefined) return basisProgram(n,folded);
     if (maxBits === "pair") return pairProgram({...circuit,gates:folded.gates},!requireFull);
+    if (maxBits === "pfaffian" && matchgateRouting) {
+      return matchgateProgram(circuit,folded.gates,requireFull);
+    }
     const amplification = !start && matchAmplification(n, gates);
     if (amplification) {
       const {n:data, marked, iterations} = amplification;
@@ -10944,8 +11827,8 @@ function createWidV7(kernelFactory) {
   // A sine choice at j flips the modal label by f_j. The sign picked up
   // there depends on all earlier flips. This gives the triangular phase
   // polynomial below without materializing a quadratic matrix.
-  function oracleEquation(input, address, {start = 0n, maxBits = "auto", bitAgnostic = false, requireFull = false} = {}) {
-    if (maxBits === "pair" || bitAgnostic) maxBits = "phase";
+  function oracleEquation(input, address, {start = 0n, maxBits = "auto", bitAgnostic = false, requireFull = false, matchgateRouting = false} = {}) {
+    if (maxBits === "pair" || bitAgnostic || (maxBits === "pfaffian" && matchgateRouting)) maxBits = "phase";
     const circuit = oracleInput(input, start, maxBits);
     const x = checkedAddress(circuit.n, address);
     const {ref, rotations, turns, signs, offset, summary} = prepareSignals(circuit, maxBits,
@@ -11025,7 +11908,7 @@ function createWidV7(kernelFactory) {
 
   // Explicit queries can start with source alone. The simulator can
   // reuse the parsed gates of compile_qasm without reading its factors.
-  function oracleReader(input, {start = 0n, maxBits = "pfaffian", cutwidthBits = 26, requireFull = false, bitAgnostic = false, candidateMode} = {}) {
+  function oracleReader(input, {start = 0n, maxBits = "pfaffian", cutwidthBits = 26, requireFull = false, bitAgnostic = false, candidateMode, matchgateRouting = false} = {}) {
     if (bitAgnostic) maxBits = "phase";
     if (candidateMode !== undefined && !CANDIDATE_MODES.has(candidateMode)) {
       throw new RangeError("Expected candidateMode to be marginal, prefix or analytic");
@@ -11034,7 +11917,7 @@ function createWidV7(kernelFactory) {
       throw new RangeError("Expected a nonnegative integer cutwidthBits");
     }
     const circuit = oracleInput(input, start, maxBits);
-    const {n} = circuit, {summary, value, candidates, evaluationGroup} = oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits);
+    const {n} = circuit, {summary, value, candidates, evaluationGroup} = oracleProgram(circuit, maxBits, requireFull, candidateMode, cutwidthBits, matchgateRouting);
     const cache = new Map();
     function at(address,progress) {
       const key = Number.isSafeInteger(address) ? BigInt(address) : address;
@@ -11051,11 +11934,17 @@ function createWidV7(kernelFactory) {
         }
         const text = formatNumber(result.real, 17) + formatNumber(result.imag, 17, true) + "i";
         if (summary.method === "basis") return `A(${x}) = ${text}`;
-        if (summary.normWarning) return `A(${x}) ≈ ${text}\nNorm warning: total probability before rescaling was 2^(${summary.logMass}).`;
+        if (summary.estimated && summary.phase?.backend === "matchgate-routing") {
+          return `A(${x}) ≈ ${text}\nMatchgate routing estimate. Phase approximations: ${summary.phase.projected}.`;
+        }
+        if (summary.estimated && summary.phase?.mode === "pfaffian") {
+          const warning = summary.normWarning ? `\nNorm warning: total probability before rescaling was 2^(${summary.logMass}).` : "";
+          return `A(${x}) ≈ ${text}\nSpinor projection estimate.${warning}`;
+        }
         if (summary.phase?.backend === "pair-symbolic") {
           return `A(${x}) ≈ ${text}\nBosonic Pair estimate with approximate sign interactions. Phase and magnitude may be inaccurate.`;
         }
-        return `A(${x}) ≈ ${text}` + (summary.phase?.backend === "quartic" ? "\nSpinor projection estimate." : summary.estimated ?
+        return `A(${x}) ≈ ${text}` + (summary.estimated ?
           `\nEstimate with ${summary.omitted} of ${summary.rotations} residual rotations omitted.` : "");
       }
       const row = Object.freeze({address:x, summary, oneShot:() => result, toString});
@@ -13123,7 +14012,7 @@ c = measure q;
 `;
 
   return Object.freeze({
-    build: 12, automaticTerms: 1n << 34n,
+    build: 14, automaticTerms: 1n << 34n,
     oracleEquation, formatOracleEquation, oraclePhasePolynomial,
     executeStages, rowOrder, qasmGate, matchAmplification, groverStep, groverQasm, groverExpression,
     usesBondPlan: poly => bondCircuits.has(poly),
